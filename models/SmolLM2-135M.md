@@ -46,7 +46,7 @@ pinned revision before using it in a publication.
 | | [Meganeura](https://github.com/kvark/meganeura/tree/a7ced10) (Vulkan) | **0.62** | 8.5 | 2.2 | 22 | 5.79 |
 | | [GGML](https://github.com/ggerganov/ggml/tree/0.3.34) (Vulkan) | ~~0.18~~ | ~~29~~ | ~~1.5~~ | ~~—~~ | ~~8.69~~ |
 | | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | 20.62 | 5.3 | 3.2 | — | 6.01 |
-| | [MAX](https://github.com/modular/modular) (GPU) | ~~0.92~~ | ~~4.5~~ | ~~0.0~~ | ~~—~~ | ~~10.80~~ |
+| | [MAX](https://github.com/modular/modular) | — | — | — | — | |
 | | [JAX 0.11.0](https://github.com/jax-ml/jax) (GPU) | 21.02 | **3.8** | **1.4** | 11 | 5.79 |
 | NVIDIA GeForce RTX 3050 (Windows) | [PyTorch 2.11.0+cu128](https://github.com/pytorch/pytorch/releases/tag/v2.11.0) (CUDA 12.8) | 0.00 | **11** | 5.1 | **51** | 8.35 |
 | | [Burn](https://github.com/tracel-ai/burn/tree/ed72d2b) (wgpu/vulkan) | ~~0.00~~ | ~~125~~ | ~~28~~ | ~~138~~ | ~~11.76~~ |
@@ -70,7 +70,7 @@ pinned revision before using it in a publication.
 | | [Inferi](https://github.com/dimforge/inferi) | ✗ | ✗ | ✗ | ✗ | |
 | | [Meganeura](https://github.com/kvark/meganeura/tree/8042e00) (Vulkan) | 0.99 | **7.3** | **2.1** | **21** | 8.64 |
 | | [GGML](https://github.com/ggerganov/ggml/tree/0.3.20) (ROCm) | **0.11** | 259 | 3.4 | — | 8.69 |
-| | [MAX](https://github.com/modular/modular) (GPU) | ~~2.13~~ | ~~3.5~~ | ~~0.1~~ | ~~—~~ | ~~10.80~~ |
+| | [MAX](https://github.com/modular/modular) | — | — | — | — | |
 
 **Historical correctness note:** the old validator sampled the first 16
 flattened logits, all from sequence position 0, and could accept a backend
@@ -78,6 +78,41 @@ when only its loss was close. Those PASS/CLOSE labels are not
 publication-grade. The current harness samples across the complete output and
 requires both output and loss agreement, plus gradient-norm agreement when
 available.
+
+**MAX rows:** the earlier RTX 5080 and RX 7900 XT MAX rows were withdrawn.
+That runner could not read the bf16 checkpoint and silently ran all-zero
+weights (loss 10.80 = ln 49152) on the CPU while reporting "GPU", so its
+timings were meaningless. The rewritten runner's results are below.
+
+### MAX, current harness (RTX 5080, 2026-12-09)
+
+All three engines ran in one harness invocation (`--inference-only`,
+accelerated profile; 10 s warmup, median of 20 runs; cold compile caches),
+checked against PyTorch's strict-f32 reference. MAX has no autograd, so
+there is no training column.
+
+| Engine | Precision | Compile (s) | Prefill (ms) | Stateless 1-token (ms) | Logit drift vs f32 | Loss |
+|--------|-----------|:-----------:|:------------:|:----------------------:|:------------------:|:----:|
+| [PyTorch 2.13.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.13.0) (CUDA 13.0) | bf16 autocast | **16.1** | **2.48** | 1.46 | 1.02% | 6.03 |
+| [Meganeura](https://github.com/kvark/meganeura/tree/567028b) (Vulkan) | qualified f32/f16/bf16 search | 33.6 | 3.07 | 1.12 | **0.07%** | 6.01 |
+| [MAX 26.7.0](https://github.com/modular/modular) (CUDA) | bf16 matmuls, f32 residual/norms | 43.7 | 3.65 | **0.79** | 0.94% | 6.02 |
+
+- **Strict f32 is unavailable on NVIDIA.** MAX's f32 matmul shows 7.7e-4
+  relative error (TF32 inputs) with no switch to disable it, so the runner
+  refuses `--strict`. In the same session's strict run, PyTorch prefill was
+  4.80 ms and Meganeura 4.93 ms.
+- **Precision policy.** The default mirrors PyTorch autocast. MAX's
+  serving-style all-bf16 policy (`INFERENA_MAX_PRECISION=bf16`) is slightly
+  faster (3.47 / 0.74 ms) but drifts 1.96%, which the harness rejects.
+- **Graph.** q/k/v and gate/up projections are fused at load time, as in
+  MAX's own Llama pipeline, and attention uses `flash_attention_gpu` with
+  native grouped-query heads.
+- **Where the prefill gap comes from.** On sm_120, MAX routes every narrow
+  GEMM (N ≤ ~960: fused QKV, o_proj, down_proj) to a vendored Ampere
+  CUTLASS `wmma` kernel preceded by a 14.7 µs device memset — 35% of GPU
+  time. `flash_attention_gpu` also falls back to separate QKᵀ / softmax / PV
+  kernels on this architecture. Without the memsets MAX would be roughly at
+  PyTorch's prefill time.
 
 ## Architecture
 

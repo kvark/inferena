@@ -51,7 +51,7 @@ from one revision before using it in a publication.
 | | [Meganeura](https://github.com/kvark/meganeura/tree/a7ced10) (Vulkan) | **0.24** | 3.3 | 1.5 | 8.2 | 0.00 |
 | | [GGML](https://github.com/ggerganov/ggml) | — | — | — | — | |
 | | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | 2.64 | **1.5** | — | — | 0.00 |
-| | [MAX](https://github.com/modular/modular) (GPU) | 1.12 | 25 | — | — | 0.00 |
+| | [MAX](https://github.com/modular/modular) | — | — | — | — | |
 | | [JAX 0.11.0](https://github.com/jax-ml/jax) (GPU) | 15.82 | 2.4 | — | 3.9 | 0.00 |
 | NVIDIA GeForce RTX 3050 (Windows) | [PyTorch 2.11.0+cu128](https://github.com/pytorch/pytorch/releases/tag/v2.11.0) (CUDA 12.8) | 0.00 | **4.5** | 3.5 | **22** | 0.00 |
 | | [Candle](https://github.com/huggingface/candle) | — | — | — | — | |
@@ -79,12 +79,16 @@ from one revision before using it in a publication.
 | | [Luminal](https://github.com/luminal-ai/luminal) | — | — | — | — | |
 | | [Meganeura](https://github.com/kvark/meganeura/tree/8042e00) (Vulkan) | **0.81** | 5.1 | **1.5** | 9.9 | 0.00 |
 | | [GGML](https://github.com/ggerganov/ggml) | — | — | — | — | |
-| | [MAX](https://github.com/modular/modular) (GPU) | 2.20 | 15 | — | — | 0.00 |
+| | [MAX](https://github.com/modular/modular) | — | — | — | — | |
 
 **Historical correctness:** PyTorch vs Meganeura was reported as **CLOSE**
 (loss diff 1e-5, max error 4.6e-3) under the old validator. The current
 harness rechecks output samples distributed across the tensor, loss, total
 gradient norm, and per-parameter gradient norms.
+
+**MAX rows:** withdrawn. The old runner executed on the CPU while reporting
+"GPU" and used the retired sinusoidal initializer. The rewritten MAX runner
+covers only the SmolLM2 family.
 
 ## Architecture
 

@@ -19,4 +19,4 @@ gguf
 
 # MAX (Modular) — MLIR-based inference engine, Linux or macOS (Apple Silicon).
 # Not available on Windows; harmless to list — pip will simply not find it there.
-max
+max==26.7.0

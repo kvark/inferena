@@ -1625,9 +1625,12 @@ fn main() {
         && (!cli.model.starts_with("SmolLM2-")
             || frameworks
                 .iter()
-                .any(|fw| !matches!(*fw, "pytorch" | "meganeura")))
+                .any(|fw| !matches!(*fw, "pytorch" | "meganeura" | "max")))
     {
-        eprintln!("--inference-only requires SmolLM2 and -f pytorch,meganeura (or either engine)");
+        eprintln!(
+            "--inference-only requires SmolLM2 and a subset of -f pytorch,meganeura,max \
+             (MAX has no autograd, so it only joins inference-only comparisons)"
+        );
         std::process::exit(2);
     }
 

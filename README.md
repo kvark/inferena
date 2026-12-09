@@ -33,7 +33,7 @@ links in the results tables always point to the exact revision tested.
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | C++ | CUDA / Metal / Vulkan / CPU |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Python/C++ | CUDA / TensorRT / DirectML / CPU |
 | [JAX](https://github.com/jax-ml/jax) | Python | CUDA / TPU / CPU |
-| [MAX](https://github.com/modular/modular) | Python | CUDA / CPU |
+| [MAX](https://github.com/modular/modular)[^max] | Python (Mojo kernels) | CUDA / ROCm / CPU |
 | [MLX](https://github.com/ml-explore/mlx) | Python | Metal (Apple Silicon only) |
 
 [^inferi]: Opt-in. Inferi compiles its shaders through rust-gpu, and the
@@ -44,6 +44,14 @@ links in the results tables always point to the exact revision tested.
     then set `INFERENA_ENABLE_INFERI=1`. Other frameworks are unaffected;
     `run.sh` builds only the crates the requested `--frameworks` need.
 
+[^max]: Inference only — MAX has no autograd. The runner covers the SmolLM2
+    family and joins `--inference-only` comparisons. Its strict-f32 profile
+    is refused on devices whose f32 matmul probe shows TF32-like error (NVIDIA
+    GPUs as of MAX 26.7). The accelerated profile mirrors PyTorch bf16
+    autocast by default; `INFERENA_MAX_PRECISION=bf16` runs everything in
+    bf16, as MAX would serve the model (about 2% logit drift, which the
+    harness rejects).
+
 ## Platform support
 
 | Framework | Linux | macOS | Windows |
@@ -51,7 +59,7 @@ links in the results tables always point to the exact revision tested.
 | PyTorch | CUDA, ROCm, XPU, CPU | MPS, CPU | CUDA, XPU, CPU |
 | ONNX Runtime | CUDA, TensorRT, CPU | CoreML, CPU | DirectML, CPU |
 | JAX | CUDA, TPU, CPU | CPU | CPU |
-| MAX | CUDA, CPU | CPU | — |
+| MAX | CUDA, ROCm, CPU | CPU | — |
 | Candle | CUDA, CPU | Metal, CPU | CPU |
 | Burn | Vulkan, CPU | Metal, CPU | — |
 | Luminal | CUDA | Metal | — |

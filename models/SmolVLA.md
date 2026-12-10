@@ -18,6 +18,13 @@ The table below predates the current timing and validation metadata. Its
 timings and historical `CLOSE` label are exploratory; regenerate the table
 from one revision before using it in a publication.
 
+**RTX 5080 rows** were regenerated on 2026-12-10 in a single run of the
+current harness (accelerated profile; at least 10 s warmup, median of 20
+runs). Every engine with numbers there matches PyTorch's strict-f32
+reference (<1% output and loss; <5% gradients where training runs);
+"—" in the training column means the engine has no training path here.
+Rows for other platforms are historical.
+
 | Platform | Framework | Compile (s) | Inference (ms) | Latency (ms) | Training (ms) | Loss |
 |----------|-----------|:-----------:|:--------------:|:------------:|:-------------:|:----:|
 | Intel Xeon @ 2.10GHz | [PyTorch 2.11.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.11.0) (CPU) | 51.63 | **40** | **11** | **116** | 0.00 |
@@ -45,14 +52,15 @@ from one revision before using it in a publication.
 | | [GGML](https://github.com/ggerganov/ggml) | — | — | — | — | |
 | | [ONNX Runtime](https://github.com/microsoft/onnxruntime) (CoreMLExecutionProvider) | 7.96 | 86 | — | — | 0.00 |
 | | [JAX](https://github.com/jax-ml/jax) (METAL) | 1.17 | 15 | — | 147 | 0.00 |
-| NVIDIA GeForce RTX 5080 | [PyTorch 2.13.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.13.0) (CUDA 13.0) | 9.30 | 2.0 | **1.1** | **2.6** | 0.00 |
+| NVIDIA GeForce RTX 5080 | [PyTorch 2.13.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.13.0) (CUDA 13.0) | 19.91 | 1.3 | 1.0 | **3.1** | 0.00 |
 | | [Candle](https://github.com/huggingface/candle) | — | — | — | — | |
 | | [Burn](https://github.com/tracel-ai/burn) | — | — | — | — | |
-| | [Meganeura](https://github.com/kvark/meganeura/tree/a7ced10) (Vulkan) | **0.24** | 3.3 | 1.5 | 8.2 | 0.00 |
+| | [Luminal](https://github.com/luminal-ai/luminal) | — | — | — | — | |
+| | [Meganeura](https://github.com/kvark/meganeura/tree/dc363ad) (Vulkan) | 71.91 | 1.2 | **0.8** | 3.5 | 0.00 |
 | | [GGML](https://github.com/ggerganov/ggml) | — | — | — | — | |
-| | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | 2.64 | **1.5** | — | — | 0.00 |
+| | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | **1.23** | 1.4 | 1.2 | — | 0.00 |
 | | [MAX](https://github.com/modular/modular) | — | — | — | — | |
-| | [JAX 0.11.0](https://github.com/jax-ml/jax) (GPU) | 15.82 | 2.4 | — | 3.9 | 0.00 |
+| | [JAX 0.11.0](https://github.com/jax-ml/jax) (CUDA) | 15.52 | **1.0** | 1.0 | 4.0 | 0.00 |
 | NVIDIA GeForce RTX 3050 (Windows) | [PyTorch 2.11.0+cu128](https://github.com/pytorch/pytorch/releases/tag/v2.11.0) (CUDA 12.8) | 0.00 | **4.5** | 3.5 | **22** | 0.00 |
 | | [Candle](https://github.com/huggingface/candle) | — | — | — | — | |
 | | [Burn](https://github.com/tracel-ai/burn) | — | — | — | — | |

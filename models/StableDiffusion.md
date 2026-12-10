@@ -19,12 +19,26 @@ down/up paths, GroupNorm, and U-Net skip connections.
 ## Results
 
 The previous table measured the superseded 5.29M-parameter convolution-only
-workload and has been removed to prevent accidental comparison. This empty
-table preserves the validated results schema and insertion point for the next
-frozen run.
+workload and has been removed to prevent accidental comparison.
+
+**RTX 5080 rows** were regenerated on 2026-12-10 in a single run of the
+current harness (accelerated profile; at least 10 s warmup, median of 20
+runs). Every engine with numbers there matches PyTorch's strict-f32
+reference (<1% output and loss; <5% gradients where training runs);
+"—" in the training column means the engine has no training path here.
+Other platforms have not been rerun on this workload yet.
 
 | Platform | Framework | Compile (s) | Inference (ms) | Latency (ms) | Training (ms) | Loss |
 |----------|-----------|:-----------:|:--------------:|:------------:|:-------------:|:----:|
+| NVIDIA GeForce RTX 5080 | [PyTorch 2.13.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.13.0) (CUDA 13.0) | 25.04 | **0.6** | **0.6** | **2.0** | 0.50 |
+| | [Candle](https://github.com/huggingface/candle/tree/31f35b1) (CUDA) | **0.06** | 2.5 | 2.5 | — | 0.50 |
+| | [Burn](https://github.com/tracel-ai/burn) | — | — | — | — | |
+| | [Luminal](https://github.com/luminal-ai/luminal) | — | — | — | — | |
+| | [Meganeura](https://github.com/kvark/meganeura/tree/dc363ad) (Vulkan) | 71.52 | 0.8 | 0.8 | 2.1 | 0.50 |
+| | [GGML](https://github.com/ggerganov/ggml) | — | — | — | — | |
+| | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | 0.45 | 1.1 | 1.1 | — | 0.50 |
+| | [MAX](https://github.com/modular/modular) | — | — | — | — | |
+| | [JAX 0.11.0](https://github.com/jax-ml/jax) (CUDA) | 22.98 | 1.1 | 1.1 | 3.0 | 0.50 |
 
 Freeze one Meganeura revision and rerun both practical-default and strict
 configurations on every platform before publishing new results:

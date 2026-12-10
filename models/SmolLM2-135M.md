@@ -16,6 +16,13 @@ without a KV cache; it is not decode latency. The historical table below
 predates the current timing and precision metadata; regenerate it from one
 pinned revision before using it in a publication.
 
+**RTX 5080 rows** were regenerated on 2026-12-10 in a single run of the
+current harness (accelerated profile; at least 10 s warmup, median of 20
+runs). Every engine with numbers there matches PyTorch's strict-f32
+reference (<1% output and loss; <5% gradients where training runs);
+"—" in the training column means the engine has no training path here.
+Rows for other platforms are historical.
+
 | Platform | Framework | Compile (s) | Prefill (ms) | Stateless 1-token (ms) | Training (ms) | Loss |
 |----------|-----------|:-----------:|:------------:|:----------------------:|:-------------:|:----:|
 | Intel Xeon @ 2.10GHz | [PyTorch 2.11.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.11.0) (CPU) | 135.63 | 188 | **18** | **486** | 10.98 |
@@ -40,14 +47,15 @@ pinned revision before using it in a publication.
 | | [Meganeura](https://github.com/kvark/meganeura/tree/ef9c251) (Metal) | 1.50 | 201 | **9.1** | 464 | 8.65 |
 | | [GGML](https://github.com/ggerganov/ggml/tree/0.3.20) (Metal) | 0.38 | **49** | 11 | — | 8.69 |
 | | [JAX](https://github.com/jax-ml/jax) (METAL) | ~~3.13~~ | ~~47~~ | ~~21~~ | ~~253~~ | ~~5.79~~ |
-| NVIDIA GeForce RTX 5080 | [PyTorch 2.13.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.13.0) (CUDA 13.0) | 20.53 | 4.4 | 3.0 | **6.4** | 6.01 |
-| | [Candle](https://github.com/huggingface/candle/tree/31f35b1) (CUDA) | ~~0.05~~ | ~~35~~ | ~~2.3~~ | ~~—~~ | ~~10.80~~ |
-| | [Burn](https://github.com/tracel-ai/burn/tree/406374e) (wgpu) | ~~0.00~~ | ~~105~~ | ~~19~~ | ~~112~~ | ~~11.75~~ |
-| | [Meganeura](https://github.com/kvark/meganeura/tree/a7ced10) (Vulkan) | **0.62** | 8.5 | 2.2 | 22 | 5.79 |
-| | [GGML](https://github.com/ggerganov/ggml/tree/0.3.34) (Vulkan) | ~~0.18~~ | ~~29~~ | ~~1.5~~ | ~~—~~ | ~~8.69~~ |
-| | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | 20.62 | 5.3 | 3.2 | — | 6.01 |
-| | [MAX](https://github.com/modular/modular) | — | — | — | — | |
-| | [JAX 0.11.0](https://github.com/jax-ml/jax) (GPU) | 21.02 | **3.8** | **1.4** | 11 | 5.79 |
+| NVIDIA GeForce RTX 5080 | [PyTorch 2.13.0+cu130](https://github.com/pytorch/pytorch/releases/tag/v2.13.0) (CUDA 13.0) | 35.85 | 2.5 | 1.5 | **7.1** | 6.03 |
+| | [Candle](https://github.com/huggingface/candle/tree/31f35b1) (CUDA) | **0.05** | 8.9 | 2.6 | — | 6.01 |
+| | [Burn](https://github.com/tracel-ai/burn/tree/406374e) (wgpu (vulkan)) | 0.30 | 50 | 20 | 127 | 6.01 |
+| | [Luminal](https://github.com/luminal-ai/luminal) | — | — | — | — | |
+| | [Meganeura](https://github.com/kvark/meganeura/tree/dc363ad) (Vulkan) | 68.26 | 2.3 | 1.1 | 8.7 | 6.01 |
+| | [GGML](https://github.com/ggerganov/ggml/tree/0.3.34) (Vulkan) | 0.13 | 9.0 | 1.5 | — | 6.01 |
+| | [ONNX Runtime 1.27.0](https://github.com/microsoft/onnxruntime) (CUDAExecutionProvider) | 3.39 | 3.1 | 2.3 | — | 6.01 |
+| | [MAX 26.7.0](https://github.com/modular/modular) (CUDA) | 44.03 | 3.7 | **0.8** | — | 6.02 |
+| | [JAX 0.11.0](https://github.com/jax-ml/jax) (CUDA) | 16.17 | **2.1** | 1.5 | 11 | 6.01 |
 | NVIDIA GeForce RTX 3050 (Windows) | [PyTorch 2.11.0+cu128](https://github.com/pytorch/pytorch/releases/tag/v2.11.0) (CUDA 12.8) | 0.00 | **11** | 5.1 | **51** | 8.35 |
 | | [Burn](https://github.com/tracel-ai/burn/tree/ed72d2b) (wgpu/vulkan) | ~~0.00~~ | ~~125~~ | ~~28~~ | ~~138~~ | ~~11.76~~ |
 | | [Inferi](https://github.com/dimforge/inferi) | ✗ | ✗ | ✗ | ✗ | |
@@ -82,7 +90,8 @@ available.
 **MAX rows:** the earlier RTX 5080 and RX 7900 XT MAX rows were withdrawn.
 That runner could not read the bf16 checkpoint and silently ran all-zero
 weights (loss 10.80 = ln 49152) on the CPU while reporting "GPU", so its
-timings were meaningless. The rewritten runner's results are below.
+timings were meaningless. The rewritten runner is in the RTX 5080 group
+above; the inference-only comparison below adds its precision details.
 
 ### MAX, current harness (RTX 5080, 2026-12-09)
 

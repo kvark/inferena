@@ -113,6 +113,7 @@ impl Snapshot {
             name: "exact checked tensors",
             data_layouts: &[&Data::layout()],
             compute: shader.at("main"),
+            full_subgroup_size: None,
         });
         let mut encoder = gpu.create_command_encoder(bg::CommandEncoderDesc {
             name: "exact qualification repeat",

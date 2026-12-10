@@ -536,7 +536,7 @@ dependencies = [
 [[package]]
 name = "blade-graphics"
 version = "0.9.0"
-source = "git+https://github.com/kvark/blade?rev=eae0c6f7aa3167c79d1135050cf8e17c17fabd0a#eae0c6f7aa3167c79d1135050cf8e17c17fabd0a"
+source = "git+https://github.com/kvark/blade?rev=7569282e1f06d34b44f2cdb030b72fc8ec56a417#7569282e1f06d34b44f2cdb030b72fc8ec56a417"
 dependencies = [
  "ash",
  "ash-window",
@@ -553,7 +553,7 @@ dependencies = [
  "libloading 0.9.0",
  "log",
  "mint",
- "naga 30.0.0 (git+https://github.com/kvark/wgpu?rev=a489554c96f87cbc5252ee00350730f6e93869f9)",
+ "naga 30.0.0 (git+https://github.com/kvark/wgpu?rev=9964733300924e724b6d41ef268e7c2933f3dcdb)",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -567,6 +567,7 @@ dependencies = [
  "slab",
  "wasm-bindgen",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -3065,7 +3066,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5146,7 +5147,7 @@ checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
 [[package]]
 name = "meganeura"
 version = "0.3.0"
-source = "git+https://github.com/kvark/meganeura?rev=567028b805425375148e88a7e1d464fafdd99777#567028b805425375148e88a7e1d464fafdd99777"
+source = "git+https://github.com/kvark/meganeura?rev=dc363ad865f3e43615bc031379f904376c5c557a#dc363ad865f3e43615bc031379f904376c5c557a"
 dependencies = [
  "blade-graphics",
  "blade-macros",
@@ -5155,8 +5156,6 @@ dependencies = [
  "flate2",
  "half",
  "log",
- "oxionnx-core",
- "oxionnx-proto",
  "ron",
  "safetensors 0.4.5",
  "serde",
@@ -5352,7 +5351,7 @@ dependencies = [
 [[package]]
 name = "naga"
 version = "30.0.0"
-source = "git+https://github.com/kvark/wgpu?rev=a489554c96f87cbc5252ee00350730f6e93869f9#a489554c96f87cbc5252ee00350730f6e93869f9"
+source = "git+https://github.com/kvark/wgpu?rev=9964733300924e724b6d41ef268e7c2933f3dcdb#9964733300924e724b6d41ef268e7c2933f3dcdb"
 dependencies = [
  "arrayvec",
  "bit-set 0.11.1",
@@ -5365,7 +5364,7 @@ dependencies = [
  "indexmap",
  "libm",
  "log",
- "naga-types 30.0.0 (git+https://github.com/kvark/wgpu?rev=a489554c96f87cbc5252ee00350730f6e93869f9)",
+ "naga-types 30.0.0 (git+https://github.com/kvark/wgpu?rev=9964733300924e724b6d41ef268e7c2933f3dcdb)",
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
@@ -5389,7 +5388,7 @@ dependencies = [
 [[package]]
 name = "naga-types"
 version = "30.0.0"
-source = "git+https://github.com/kvark/wgpu?rev=a489554c96f87cbc5252ee00350730f6e93869f9#a489554c96f87cbc5252ee00350730f6e93869f9"
+source = "git+https://github.com/kvark/wgpu?rev=9964733300924e724b6d41ef268e7c2933f3dcdb#9964733300924e724b6d41ef268e7c2933f3dcdb"
 dependencies = [
  "hashbrown 0.17.1",
  "indexmap",
@@ -5928,28 +5927,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxionnx-core"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e993c5ce626b2ba751efa1c0c1e6b95c7dacc092174363a2aa6f55f3feee7c7f"
-dependencies = [
- "half",
- "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "oxionnx-proto"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95e80cf809f319ae19ef5e80a8b50a0afc2859da77cb182646d31633f75615ff"
-dependencies = [
- "half",
- "oxionnx-core",
- "thiserror 2.0.19",
- "tracing",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6404,7 +6381,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6901,7 +6878,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7504,7 +7481,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8874,7 +8851,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

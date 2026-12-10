@@ -35,6 +35,9 @@ def main():
     rms_eps = config.get("rms_norm_eps", 1e-5)
     rope_theta = config.get("rope_theta", 10000.0)
     head_dim = hidden_size // n_heads
+    if config.get("rope_scaling") or config.get("rope_interleaved"):
+        print("[llama-cpp] rope_scaling/interleaved RoPE not supported by this converter", file=sys.stderr)
+        sys.exit(1)
 
     # Load safetensors.
     import torch
@@ -68,6 +71,14 @@ def main():
         for hf_name, gguf_name in mapping.items():
             if hf_name in tensors:
                 gguf_tensors[gguf_name] = tensors[hf_name]
+        # HF Llama applies RoPE to (first half, second half) pairs; llama.cpp's
+        # "llama" architecture rotates adjacent pairs. Permute the q/k output
+        # rows exactly as llama.cpp's convert_hf_to_gguf.py does, otherwise
+        # every position > 0 sees the wrong rotation.
+        gguf_tensors[f"{bpfx}.attn_q.weight"] = _rope_permute(
+            gguf_tensors[f"{bpfx}.attn_q.weight"], n_heads)
+        gguf_tensors[f"{bpfx}.attn_k.weight"] = _rope_permute(
+            gguf_tensors[f"{bpfx}.attn_k.weight"], n_kv_heads)
 
     # Write GGUF using the gguf-py library.
     try:
@@ -80,6 +91,13 @@ def main():
                         hidden_size, n_layers, n_heads, n_kv_heads,
                         intermediate_size, max_pos, rms_eps, rope_theta,
                         head_dim)
+
+
+def _rope_permute(weights, n_head):
+    """HF (rotate_half) -> GGML (interleaved) row order for q/k projections."""
+    return (weights.reshape(n_head, 2, weights.shape[0] // n_head // 2, *weights.shape[1:])
+            .swapaxes(1, 2)
+            .reshape(weights.shape))
 
 
 def _write_with_gguf_py(out_path, config, gguf_tensors, vocab_size,

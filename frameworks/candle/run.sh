@@ -35,6 +35,24 @@ case "$(uname -s)" in
             if [ -z "${NVCC_APPEND_FLAGS:-}" ]; then
                 export NVCC_APPEND_FLAGS="-Xcompiler -U_GNU_SOURCE -Xcompiler -D_DEFAULT_SOURCE=1"
             fi
+            # Prefer a CUDA toolkit that can target this GPU natively. Distro
+            # nvcc on PATH may predate the GPU (e.g. 12.4 vs Blackwell sm_120)
+            # while a newer toolkit sits in /usr/local/cuda; falling back to
+            # sm_80 PTX costs a multi-second JIT on first use of every kernel.
+            if [ -z "${CUDA_COMPUTE_CAP:-}" ]; then
+                _gpu_cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')
+                _path_cc=$(nvcc --list-gpu-code 2>/dev/null | grep -oP 'sm_\K[0-9]+' | sort -n | tail -1)
+                for _cuda_root in "${CUDA_PATH:-}" "${CUDA_HOME:-}" /usr/local/cuda; do
+                    [ -n "$_cuda_root" ] && [ -x "$_cuda_root/bin/nvcc" ] || continue
+                    _root_cc=$("$_cuda_root/bin/nvcc" --list-gpu-code 2>/dev/null | grep -oP 'sm_\K[0-9]+' | sort -n | tail -1)
+                    if [ -n "$_gpu_cc" ] && [ -n "$_root_cc" ] && [ "$_root_cc" -ge "$_gpu_cc" ] \
+                        && { [ -z "$_path_cc" ] || [ "$_path_cc" -lt "$_gpu_cc" ]; }; then
+                        export PATH="$_cuda_root/bin:$PATH"
+                        echo "[candle] using $_cuda_root/bin/nvcc (supports sm_${_gpu_cc})" >&2
+                        break
+                    fi
+                done
+            fi
             # Auto-detect max supported compute capability for nvcc.
             # Distro nvcc may be older than the installed GPU (e.g. nvcc 12.4 vs Blackwell).
             if [ -z "${CUDA_COMPUTE_CAP:-}" ]; then

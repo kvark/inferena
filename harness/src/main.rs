@@ -971,6 +971,16 @@ fn oracle_outputs(reference: &BenchResult) -> Option<Outputs> {
     serde_json::from_value(oracle["outputs"].clone()).ok()
 }
 
+/// Inference-only engines (no autograd) declare this so a missing training
+/// time is reported as unsupported rather than as a failed run.
+fn training_unsupported(result: &BenchResult) -> bool {
+    result
+        .extra
+        .get("protocol")
+        .and_then(|p| p.get("training_supported"))
+        == Some(&serde_json::Value::Bool(false))
+}
+
 fn compare_result(reference: &BenchResult, other: &BenchResult) -> ComparisonMetrics {
     let oracle = oracle_outputs(reference).map(|outputs| BenchResult {
         outputs,
@@ -1042,6 +1052,8 @@ fn compare_result(reference: &BenchResult, other: &BenchResult) -> ComparisonMet
             == Some(&serde_json::Value::Bool(false))
     {
         "INFERENCE PASS; TRAINING NOT REQUESTED"
+    } else if forward_valid && training_unsupported(other) {
+        "INFERENCE PASS; NO TRAINING SUPPORT"
     } else if forward_valid {
         "INFERENCE PASS; TRAINING FAIL"
     } else if forward_close && gradients_close {
@@ -1520,7 +1532,9 @@ fn print_table(outcomes: &[FrameworkOutcome], successes: &[&BenchResult]) {
                 );
                 let training = r.timings.training_ms.map_or_else(
                     || {
-                        if r.extra
+                        if training_unsupported(r) {
+                            "—".to_string()
+                        } else if r.extra
                             .get("protocol")
                             .and_then(|p| p.get("training_requested"))
                             == Some(&serde_json::Value::Bool(true))

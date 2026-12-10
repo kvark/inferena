@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 meganeura = { workspace = true }
 # Use the same adapter enumeration and timing API as the pinned Meganeura.
-blade-graphics = { version = "0.9", git = "https://github.com/kvark/blade", rev = "eae0c6f7aa3167c79d1135050cf8e17c17fabd0a" }
+blade-graphics = { version = "0.9", git = "https://github.com/kvark/blade", rev = "7569282e1f06d34b44f2cdb030b72fc8ec56a417" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"

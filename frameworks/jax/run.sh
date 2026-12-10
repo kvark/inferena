@@ -49,6 +49,25 @@ if backend == 'cpu':
             print('  Install: pip install jax[cuda12]       (NVIDIA CUDA)', file=sys.stderr)
 " 2>/dev/null || true
 
+# XLA picks its PTX ISA version from the first `ptxas` it finds. A system CUDA
+# toolkit on PATH (e.g. Ubuntu's nvcc 12.4 in /usr/bin) wins over the ptxas
+# that `jax[cuda12]` installs via nvidia-cuda-nvcc-cu12, and its PTX 8.4 cannot
+# target Blackwell (sm_120). Prefer the pip-installed toolchain JAX was built for.
+_JAX_NVCC_BIN=$("$PYTHON" -c "
+import os, site
+for d in site.getsitepackages():
+    p = os.path.join(d, 'nvidia', 'cuda_nvcc', 'bin')
+    if os.path.isfile(os.path.join(p, 'ptxas')):
+        print(p)
+        break
+" 2>/dev/null || true)
+if [ -n "$_JAX_NVCC_BIN" ]; then
+    export PATH="$_JAX_NVCC_BIN:$PATH"
+fi
+# Grow the device pool on demand instead of grabbing 75% of VRAM up front
+# (the GPU may be shared). Steady-state timing is unaffected.
+export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
+
 # Pre-flight: detect if CUDA backend will crash (e.g. Blackwell GPU + old jaxlib PTX).
 # JAX's XLA compiler calls abort() on LLVM errors, so we must test in a subprocess.
 if "$PYTHON" -c "import jax; exit(0 if jax.default_backend() == 'gpu' else 1)" 2>/dev/null; then
@@ -62,10 +81,9 @@ print('ok')
     if ! echo "$_JAX_CUDA_OK" | grep -q "^ok$"; then
         echo "[jax] CUDA backend crashed — falling back to CPU" >&2
         if echo "$_JAX_CUDA_OK" | grep -q "PTX version"; then
-            echo "  Cause: jaxlib's bundled LLVM emits a PTX version older than your GPU requires." >&2
-            echo "  (Blackwell / sm_120+ needs PTX 8.7 — current jaxlib 0.10 ships PTX 8.4.)" >&2
-            echo "  Workaround: wait for a jaxlib release built against a newer LLVM, or use CUDA-native" >&2
-            echo "  frameworks (PyTorch / ONNX Runtime) for now." >&2
+            echo "  Cause: XLA chose its PTX version from an old ptxas ($(command -v ptxas || echo none))." >&2
+            echo "  Blackwell / sm_120+ needs PTX 8.7 (CUDA 12.8+). Install jax[cuda12] so that" >&2
+            echo "  nvidia-cuda-nvcc-cu12 provides a current ptxas, or put CUDA >= 12.8 first on PATH." >&2
         fi
         export JAX_PLATFORMS="cpu"
     fi

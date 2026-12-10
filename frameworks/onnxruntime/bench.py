@@ -1,544 +1,313 @@
 #!/usr/bin/env python3
 """ONNX Runtime benchmark runner for inferena.
 
-Exports the model to ONNX via PyTorch/optimum, then runs inference with
-onnxruntime. Training (backward) is not supported.
+The model, its synthetic or checkpoint weights, the inputs and the loss are
+taken verbatim from the PyTorch runner (frameworks/pytorch/bench.py), exported
+to ONNX with static shapes, and executed with onnxruntime. ONNX Runtime has no
+training here: the runner reports inference and one-call latency only.
 """
 
 import hashlib
+import importlib.util
 import json
-import math
 import os
-import struct
+import platform
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 import numpy as np
 
+ROOT_DIR = Path(__file__).resolve().parents[2]
+PYTORCH_DIR = ROOT_DIR / "frameworks" / "pytorch"
+PROTOCOL = "inferena-onnxruntime-v1"
+WARMUP_SECONDS = float(os.environ.get("INFERENA_WARMUP_SECONDS", "10"))
+SAMPLE_COUNT = 256
 
-def _name_seed(name: str) -> float:
-    """Deterministic seed from parameter name — framework-independent init."""
-    h = 0
-    for c in name.encode('ascii'):
-        h = ((h * 31) + c) & 0xFFFFFFFF
-    return float(h % 10000)
-
-
-MODEL_REGISTRY = {
-    "SmolLM2-135M": {
-        "hf_id": "HuggingFaceTB/SmolLM2-135M",
-        "type": "causal_lm",
-    },
-    "SmolVLA": {
-        "hf_id": "lerobot/smolvla_base",
-        "type": "smolvla",
-    },
-    "StableDiffusion": {
-        "hf_id": "stable-diffusion-v1-5/stable-diffusion-v1-5",
-        "type": "sd_unet",
-    },
-    "ResNet-50": {
-        "hf_id": "torchvision/resnet50",
-        "type": "resnet",
-    },
-    "Whisper-tiny": {
-        "hf_id": "openai/whisper-tiny",
-        "type": "whisper",
-    },
-}
+SUPPORTED_MODELS = ("SmolLM2-135M", "SmolVLA", "StableDiffusion", "ResNet-50", "Whisper-tiny")
+# Inputs that only feed the loss, never the forward graph.
+LOSS_ONLY_INPUTS = ("labels", "noise_target")
 
 
-def sha256_f32(data: np.ndarray) -> str:
-    flat = data.astype(np.float32).flatten()
-    raw = struct.pack(f"<{flat.size}f", *flat.tolist())
-    return "sha256:" + hashlib.sha256(raw).hexdigest()
+def log(message):
+    print(f"[onnxruntime] {message}", file=sys.stderr)
 
 
-def _get_providers():
-    """Return the best available ONNX Runtime execution providers."""
+def load_pytorch_runner():
+    """Import the PyTorch runner as a library so the workload definition is shared."""
+    # Its sibling modules (execution, budget, amp, ...) are plain top-level imports.
+    if str(PYTORCH_DIR) not in sys.path:
+        sys.path.insert(1, str(PYTORCH_DIR))
+    spec = importlib.util.spec_from_file_location("inferena_pytorch_bench", PYTORCH_DIR / "bench.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ── Providers ─────────────────────────────────────────────────────────
+
+def select_providers(strict):
+    """Best available execution provider, with explicit f32 math options."""
     import onnxruntime as ort
     available = ort.get_available_providers()
-    # Prefer GPU providers, fall back to CPU.
-    preferred = [
-        "CUDAExecutionProvider",
-        "TensorrtExecutionProvider",
-        "ROCMExecutionProvider",
-        "MIGraphXExecutionProvider",
-        "DmlExecutionProvider",
-        "CoreMLExecutionProvider",
-        "CPUExecutionProvider",
-    ]
-    providers = [p for p in preferred if p in available]
-    if not providers:
-        providers = ["CPUExecutionProvider"]
-    return providers
+    if "CUDAExecutionProvider" in available:
+        # TF32 is ORT's CUDA default; make the choice explicit either way.
+        options = {"use_tf32": "0" if strict else "1"}
+        return [("CUDAExecutionProvider", options), "CPUExecutionProvider"], "cuda"
+    for name in ("ROCMExecutionProvider", "MIGraphXExecutionProvider", "DmlExecutionProvider",
+                 "CoreMLExecutionProvider"):
+        if name in available:
+            return [name, "CPUExecutionProvider"], "cpu"
+    return ["CPUExecutionProvider"], "cpu"
 
 
-def _provider_label(sess):
-    """Return (device, gpu_name, backend) from a live session's active provider."""
-    active = sess.get_providers()
-    first = active[0] if active else "CPUExecutionProvider"
-    if "CUDA" in first or "Tensorrt" in first or "ROCM" in first:
-        return ("gpu", "gpu", first)
-    elif "CoreML" in first or "Dml" in first:
-        return ("gpu", "gpu", first)
-    return ("cpu", "cpu", first)
-
-
-def cross_entropy_np(logits_2d, labels_1d):
-    """Cross-entropy loss over (N, vocab) logits and (N,) labels."""
-    total = 0.0
-    for i in range(logits_2d.shape[0]):
-        row = logits_2d[i].astype(np.float64)
-        mx = row.max()
-        lse = mx + math.log(np.exp(row - mx).sum())
-        total += -(row[labels_1d[i]] - lse)
-    return total / logits_2d.shape[0]
-
-
-def export_resnet_onnx(onnx_path):
-    """Export ResNet-50 to ONNX with name-seeded init matching PyTorch/meganeura."""
-    import torch
-    import torchvision.models as tv_models
-
-    scale = 0.01  # small scale — identity BN, no explosion
-    model = tv_models.resnet50(weights=None)
-    with torch.no_grad():
-        for name, p in model.named_parameters():
-            if '.bn' in name or '.downsample.1.' in name:
-                if 'weight' in name:
-                    p.fill_(1.0)
-                else:
-                    p.zero_()
-            elif name == 'fc.weight':
-                seed = _name_seed(name)
-                out_f, in_f = p.shape
-                w = torch.sin(torch.arange(in_f * out_f, dtype=torch.float32) * 0.01 + seed).view(in_f, out_f) * scale
-                p.copy_(w.T)
-            else:
-                seed = _name_seed(name)
-                n = p.numel()
-                p.copy_(torch.sin(torch.arange(n, dtype=torch.float32) * 0.01 + seed).view_as(p) * scale)
-    model.eval()
-    dummy = torch.randn(1, 3, 224, 224)
-    torch.onnx.export(model, dummy, onnx_path, input_names=["images"],
-                      output_names=["logits"], opset_version=17,
-                      dynamic_axes={"images": {0: "batch"}, "logits": {0: "batch"}},
-                      dynamo=False)
-
-
-_WHISPER_TRANSPOSED = frozenset([
-    'q_proj.weight', 'k_proj.weight', 'v_proj.weight', 'out_proj.weight',
-    'fc1.weight', 'fc2.weight',
-])
-
-
-def export_whisper_encoder_onnx(onnx_path):
-    """Export Whisper-tiny encoder to ONNX with name-seeded init."""
-    import torch
-    from transformers import WhisperConfig, WhisperForConditionalGeneration
-
-    config = WhisperConfig(
-        d_model=384, encoder_layers=4, decoder_layers=4,
-        encoder_attention_heads=6, decoder_attention_heads=6,
-        encoder_ffn_dim=1536, decoder_ffn_dim=1536,
-        vocab_size=51865, max_source_positions=1500,
-        max_target_positions=448, num_mel_bins=80,
-    )
-    full_model = WhisperForConditionalGeneration(config)
-    encoder = full_model.get_encoder()
-    with torch.no_grad():
-        for name, p in encoder.named_parameters():
-            seed = _name_seed(name)
-            if any(name.endswith(s) for s in _WHISPER_TRANSPOSED):
-                out_f, in_f = p.shape
-                w = torch.sin(torch.arange(in_f * out_f, dtype=torch.float32) * 0.01 + seed).view(in_f, out_f) * 0.1
-                p.copy_(w.T)
-            else:
-                n = p.numel()
-                p.copy_(torch.sin(torch.arange(n, dtype=torch.float32) * 0.01 + seed).view_as(p) * 0.1)
-    encoder.eval()
-
-    dummy_mel = torch.randn(1, 80, 3000)
-    torch.onnx.export(encoder, dummy_mel, onnx_path, input_names=["mel"],
-                      output_names=["hidden_states"], opset_version=17,
-                      dynamo=False)
-
-
-def _export_causal_lm_onnx(onnx_path, model_dir):
-    """Export causal LM to ONNX via torch.onnx.export (no optimum dependency)."""
-    import torch
-    from transformers import AutoModelForCausalLM
-
-    # Try local dir, then HF cache.
-    src = model_dir
-    if not os.path.isfile(os.path.join(src, "model.safetensors")):
-        try:
-            from huggingface_hub import snapshot_download
-            HF_IDS = {"SmolLM2-135M": "HuggingFaceTB/SmolLM2-135M"}
-            hf_id = HF_IDS.get(os.path.basename(src))
-            if hf_id:
-                src = snapshot_download(hf_id, allow_patterns=["*.safetensors", "*.json"])
-            else:
-                raise FileNotFoundError(f"No weights at {src}")
-        except Exception as e:
-            print(f"[onnxruntime] cannot load model: {e}", file=sys.stderr)
-            sys.exit(1)
-    # Force eager attention implementation — SDPA/GQA paths have tracing
-    # bugs in torch 2.11's dynamo ONNX exporter (SymbolicDim comparison) and
-    # in transformers' legacy-exporter masking_utils (empty tuple shape).
-    model = AutoModelForCausalLM.from_pretrained(
-        src, torch_dtype=torch.float32, attn_implementation="eager",
-    )
-    model.eval()
-
-    # Wrap to return only logits (avoids DynamicCache tracing issues).
-    class LogitsOnly(torch.nn.Module):
-        def __init__(self, m):
-            super().__init__()
-            self.m = m
-        def forward(self, input_ids, attention_mask):
-            return self.m(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).logits
-
-    wrapper = LogitsOnly(model)
-    seq_len = 128
-    dummy_ids = torch.arange(seq_len, dtype=torch.long).unsqueeze(0)
-    dummy_mask = torch.ones(1, seq_len, dtype=torch.long)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-    # Try the dynamo exporter first; fall back to the legacy TorchScript path.
-    # torch 2.11 + onnxscript 0.6 can fail on GQA's scaled_dot_product_attention
-    # with a SymbolicDim comparison error — the legacy exporter still handles it.
+def device_label(session):
+    active = session.get_providers()[0]
+    if active == "CPUExecutionProvider":
+        return "cpu", platform.processor() or "cpu", active
+    gpu_name = "gpu"
     try:
-        torch.onnx.export(
-            wrapper, (dummy_ids, dummy_mask), onnx_path,
-            input_names=["input_ids", "attention_mask"],
-            output_names=["logits"],
-            opset_version=17,
-            dynamic_axes={
-                "input_ids": {0: "batch", 1: "seq"},
-                "attention_mask": {0: "batch", 1: "seq"},
-                "logits": {0: "batch", 1: "seq"},
-            },
-            dynamo=True,
-        )
-    except Exception as e:
-        msg = str(e).split("\n")[0][:200]
-        print(f"[onnxruntime] dynamo export failed ({msg}); retrying with legacy exporter", file=sys.stderr)
-        torch.onnx.export(
-            wrapper, (dummy_ids, dummy_mask), onnx_path,
-            input_names=["input_ids", "attention_mask"],
-            output_names=["logits"],
-            opset_version=17,
-            dynamic_axes={
-                "input_ids": {0: "batch", 1: "seq"},
-                "attention_mask": {0: "batch", 1: "seq"},
-                "logits": {0: "batch", 1: "seq"},
-            },
-            dynamo=False,
-        )
+        import torch
+        if torch.cuda.is_available():
+            gpu_name = torch.cuda.get_device_name(0)
+    except Exception:
+        pass
+    return "gpu", gpu_name, active
 
 
-def bench_causal_lm(model_name):
-    import onnxruntime as ort
+# ── Export ────────────────────────────────────────────────────────────
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    root_dir = os.path.dirname(os.path.dirname(script_dir))
-    model_dir = os.path.join(root_dir, "models", model_name)
-    onnx_path = os.path.join(model_dir, "causal_lm.onnx")
-
-    seq_len = 128
-    vocab_size = 49152
-
-    # Always re-export so compile_s includes the full cold-start cost.
-    print(f"[onnxruntime] exporting {model_name} to ONNX...", file=sys.stderr)
-    if os.path.isfile(onnx_path):
-        os.remove(onnx_path)
-
-    providers = _get_providers()
-    print(f"[onnxruntime] providers: {providers}", file=sys.stderr)
-    t0 = time.perf_counter()
-    _export_causal_lm_onnx(onnx_path, model_dir)
-    sess = ort.InferenceSession(onnx_path, providers=providers)
-    compile_s = time.perf_counter() - t0
-    print(f"[onnxruntime] active: {sess.get_providers()}", file=sys.stderr)
-
-    input_ids = np.arange(seq_len, dtype=np.int64).reshape(1, seq_len)
-    attention_mask = np.ones((1, seq_len), dtype=np.int64)
-    labels = np.array([[(i + 1) % vocab_size for i in range(seq_len)]], dtype=np.int64)
-
-    sess.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})
-    t0 = time.perf_counter()
-    outputs = sess.run(None, {"input_ids": input_ids, "attention_mask": attention_mask})
-    inference_ms = (time.perf_counter() - t0) * 1000.0
-
-    logits = outputs[0]  # [1, seq_len, vocab]
-    loss = cross_entropy_np(logits[0], labels[0])
-
-    # Latency (single-token).
-    lat_ids = np.zeros((1, 1), dtype=np.int64)
-    lat_mask = np.ones((1, 1), dtype=np.int64)
-    sess.run(None, {"input_ids": lat_ids, "attention_mask": lat_mask})
-    t0 = time.perf_counter()
-    sess.run(None, {"input_ids": lat_ids, "attention_mask": lat_mask})
-    latency_ms = (time.perf_counter() - t0) * 1000.0
-
-    emit(model_name, compile_s, inference_ms, latency_ms, logits, loss, sess)
-
-
-def bench_resnet(model_name):
-    import onnxruntime as ort
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    root_dir = os.path.dirname(os.path.dirname(script_dir))
-    onnx_path = os.path.join(root_dir, "models", model_name, "resnet50.onnx")
-
-    # Always re-export so compile_s includes the full cold-start cost.
-    print("[onnxruntime] exporting ResNet-50 to ONNX...", file=sys.stderr)
-    if os.path.isfile(onnx_path):
-        os.remove(onnx_path)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-
-    t0 = time.perf_counter()
-    export_resnet_onnx(onnx_path)
-    sess = ort.InferenceSession(onnx_path, providers=_get_providers())
-    compile_s = time.perf_counter() - t0
-
-    batch = 4
-    images = np.sin(np.arange(batch * 3 * 224 * 224, dtype=np.float32) * 0.001).reshape(batch, 3, 224, 224)
-    labels = np.arange(batch, dtype=np.int64) % 1000
-
-    sess.run(None, {"images": images})
-    t0 = time.perf_counter()
-    outputs = sess.run(None, {"images": images})
-    inference_ms = (time.perf_counter() - t0) * 1000.0
-    logits = outputs[0]
-
-    loss = cross_entropy_np(logits, labels)
-
-    # Single-image latency.
-    lat_img = np.zeros((1, 3, 224, 224), dtype=np.float32)
-    sess.run(None, {"images": lat_img})
-    t0 = time.perf_counter()
-    sess.run(None, {"images": lat_img})
-    latency_ms = (time.perf_counter() - t0) * 1000.0
-
-    emit(model_name, compile_s, inference_ms, latency_ms, logits, loss, sess)
-
-
-def bench_whisper(model_name):
-    import onnxruntime as ort
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    root_dir = os.path.dirname(os.path.dirname(script_dir))
-    onnx_path = os.path.join(root_dir, "models", model_name, "whisper_encoder.onnx")
-
-    # Always re-export so compile_s includes the full cold-start cost.
-    print("[onnxruntime] exporting Whisper-tiny encoder to ONNX...", file=sys.stderr)
-    if os.path.isfile(onnx_path):
-        os.remove(onnx_path)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-
-    t0 = time.perf_counter()
-    export_whisper_encoder_onnx(onnx_path)
-    sess = ort.InferenceSession(onnx_path, providers=_get_providers())
-    compile_s = time.perf_counter() - t0
-
-    mel = np.sin(np.arange(80 * 3000, dtype=np.float32) * 0.001).reshape(1, 80, 3000)
-
-    sess.run(None, {"mel": mel})
-    t0 = time.perf_counter()
-    outputs = sess.run(None, {"mel": mel})
-    inference_ms = (time.perf_counter() - t0) * 1000.0
-
-    hidden_states = outputs[0]  # [1, seq_len, d_model]
-    loss = float(np.mean(hidden_states ** 2))  # MSE vs zero
-
-    emit(model_name, compile_s, inference_ms, 0.0, hidden_states, loss, sess)
-
-
-def _import_pytorch_model(cls_name):
-    """Import a model class from the PyTorch bench (used for ONNX export only)."""
-    import importlib.util
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    pytorch_bench = os.path.join(script_dir, "..", "pytorch", "bench.py")
-    spec = importlib.util.spec_from_file_location("pytorch_bench", pytorch_bench)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return getattr(mod, cls_name)
-
-
-def _name_seeded_init(model, scale=0.1):
-    """Deterministic init matching PyTorch bench's _deterministic_init."""
+def export(pt, model_type, model, inputs, path):
+    """Export the PyTorch runner's forward (logits only) with static shapes."""
     import torch
+
+    names = [name for name in inputs if name not in LOSS_ONLY_INPUTS]
+
+    class Forward(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.model = model
+
+        def forward(self, *args):
+            batch = dict(zip(names, args))
+            return pt._benchmark_logits(model_type, pt._benchmark_forward(model_type, self.model, batch))
+
     with torch.no_grad():
-        for name, p in model.named_parameters():
-            seed = _name_seed(name)
-            n = p.numel()
-            p.copy_(torch.sin(torch.arange(n, dtype=torch.float32) * 0.01 + seed).view_as(p) * scale)
-    model.eval()
-    return model
+        torch.onnx.export(Forward(), tuple(inputs[name] for name in names), str(path),
+                          input_names=names, output_names=["output"], opset_version=17,
+                          dynamo=False)
+    return names
 
 
-def export_sd_unet_onnx(onnx_path):
-    """Export simplified SD U-Net to ONNX."""
+# ── Measurement ───────────────────────────────────────────────────────
+
+def quantile(samples, q):
+    ordered = sorted(samples)
+    pos = (len(ordered) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] * (1.0 - (pos - lo)) + ordered[hi] * (pos - lo)
+
+
+def summary(samples):
+    return {"median": quantile(samples, 0.5), "p25": quantile(samples, 0.25),
+            "p75": quantile(samples, 0.75), "min": min(samples), "max": max(samples)}
+
+
+class BoundSession:
+    """Device-resident inputs and outputs via IOBinding; Run() synchronizes."""
+
+    def __init__(self, session, names, inputs, device):
+        import onnxruntime as ort
+        self.session = session
+        self.binding = session.io_binding()
+        self.values = {}
+        for name in names:
+            array = np.ascontiguousarray(inputs[name].detach().cpu().numpy())
+            value = ort.OrtValue.ortvalue_from_numpy(array, device, 0)
+            self.values[name] = value
+            self.binding.bind_ortvalue_input(name, value)
+        self.binding.bind_output("output", device)
+
+    def __call__(self):
+        self.session.run_with_iobinding(self.binding)
+
+    def output(self):
+        value = self.binding.copy_outputs_to_cpu()[0]
+        return np.asarray(value.numpy() if hasattr(value, "numpy") else value, dtype=np.float32)
+
+
+def measure(fn, warmup_runs, measurement_runs):
+    start = time.perf_counter()
+    runs = 0
+    while runs < warmup_runs or time.perf_counter() - start < WARMUP_SECONDS:
+        fn()
+        runs += 1
+    warmup = {"runs": runs, "seconds": time.perf_counter() - start}
+    samples = []
+    for _ in range(measurement_runs):
+        t0 = time.perf_counter()
+        fn()
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    return samples, warmup
+
+
+def strided_sample(flat, count=SAMPLE_COUNT):
+    n = flat.size
+    if n <= count:
+        return flat.tolist()
+    return [float(flat[i * (n - 1) // (count - 1)]) for i in range(count)]
+
+
+# ── Main ──────────────────────────────────────────────────────────────
+
+def bench(model_name):
+    import onnxruntime as ort
     import torch
-    SDUNet = _import_pytorch_model("SDUNet")
-    model = SDUNet(in_channels=4, base_channels=64, num_levels=3, num_groups=16, eps=1e-5)
-    model = _name_seeded_init(model)
-    dummy = torch.randn(2, 4, 32, 32)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-    torch.onnx.export(model, dummy, onnx_path, input_names=["noisy_latent"],
-                      output_names=["noise_pred"], opset_version=17, dynamo=False)
 
+    strict = os.environ.get("INFERENA_STRICT", "0") == "1"
+    training_requested = os.environ.get("INFERENA_INFERENCE_ONLY", "0") != "1"
+    warmup_runs = int(os.environ.get("INFERENA_WARMUP_RUNS", "5"))
+    measurement_runs = int(os.environ.get("INFERENA_MEASUREMENT_RUNS", "20"))
+    if warmup_runs < 0 or measurement_runs < 1:
+        raise SystemExit("[onnxruntime] warmups must be >= 0 and measurement runs >= 1")
 
-def bench_sd(model_name):
-    import onnxruntime as ort
+    pt = load_pytorch_runner()
+    spec = pt.MODEL_REGISTRY[model_name]
+    model_type = spec["type"]
+    providers, io_device = select_providers(strict)
+    log(f"providers: {providers}, profile: {'strict-f32' if strict else 'accelerated'}")
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    root_dir = os.path.dirname(os.path.dirname(script_dir))
-    onnx_path = os.path.join(root_dir, "models", model_name, "sd_unet.onnx")
-
-    print("[onnxruntime] exporting SD U-Net to ONNX...", file=sys.stderr)
-    if os.path.isfile(onnx_path):
-        os.remove(onnx_path)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-
-    providers = _get_providers()
+    # Same weights and inputs as the PyTorch runner, built on the host in f32.
     t0 = time.perf_counter()
-    export_sd_unet_onnx(onnx_path)
-    sess = ort.InferenceSession(onnx_path, providers=providers)
-    compile_s = time.perf_counter() - t0
+    with torch.no_grad():
+        model = pt.load_model(model_name, spec, "cpu").float().eval()
+    if model_type == "causal_lm":
+        # SDPA's traced masking path does not export; eager attention is the
+        # same math.
+        model.config._attn_implementation = "eager"
+    load_s = time.perf_counter() - t0
+    inputs = pt.prepare_inputs(model_type, model, "cpu")
+    latency_inputs = pt.prepare_latency_inputs(model_type, model, inputs, "cpu")
+    latency_shared = latency_inputs is inputs
 
-    # Match PyTorch bench inputs: batch=2, 4 channels, 32×32.
-    batch, in_c, res = 2, 4, 32
-    in_size = batch * in_c * res * res
-    noisy = np.sin(np.arange(in_size, dtype=np.float32) * 0.01).reshape(batch, in_c, res, res)
+    options = ort.SessionOptions()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    with tempfile.TemporaryDirectory(prefix="inferena-onnx-") as workdir:
+        # Cold start: export plus session creation (graph optimization, kernel
+        # selection) of the measured graph.
+        t0 = time.perf_counter()
+        names = export(pt, model_type, model, inputs, Path(workdir) / "model.onnx")
+        session = ort.InferenceSession(str(Path(workdir) / "model.onnx"), options, providers=providers)
+        compile_s = time.perf_counter() - t0
+        log(f"active providers: {session.get_providers()}; export + session {compile_s:.2f}s")
+        lat_compile_s = 0.0
+        if latency_shared:
+            lat_session, lat_names = session, names
+        else:
+            t0 = time.perf_counter()
+            lat_names = export(pt, model_type, model, latency_inputs, Path(workdir) / "latency.onnx")
+            lat_session = ort.InferenceSession(str(Path(workdir) / "latency.onnx"), options,
+                                               providers=providers)
+            lat_compile_s = time.perf_counter() - t0
+    del model
 
-    sess.run(None, {"noisy_latent": noisy})
-    t0 = time.perf_counter()
-    outputs = sess.run(None, {"noisy_latent": noisy})
-    inference_ms = (time.perf_counter() - t0) * 1000.0
-    pred = outputs[0]
+    device, gpu_name, backend = device_label(session)
+    if device == "cpu":
+        io_device = "cpu"
 
-    # MSE loss against zeros (noise prediction target).
-    loss = float(np.mean(pred ** 2))
+    run = BoundSession(session, names, inputs, io_device)
+    inf_samples, inf_warmup = measure(run, warmup_runs, measurement_runs)
+    output = run.output()
+    loss = float(pt._benchmark_loss(model_type, torch.from_numpy(output), inputs))
+    log(f"inference median {quantile(inf_samples, 0.5):.3f} ms, loss {loss:.6f}")
 
-    emit(model_name, compile_s, inference_ms, 0.0, pred, loss, sess)
+    lat_run = run if latency_shared else BoundSession(lat_session, lat_names, latency_inputs, io_device)
+    lat_samples, lat_warmup = measure(lat_run, warmup_runs, measurement_runs)
+    log(f"latency median {quantile(lat_samples, 0.5):.3f} ms")
 
-
-def export_smolvla_onnx(onnx_path):
-    """Export SmolVLA action expert to ONNX."""
-    import torch
-    ActionExpert = _import_pytorch_model("ActionExpert")
-    model = ActionExpert()
-    model = _name_seeded_init(model)
-    noisy_actions = torch.sin(torch.arange(50 * 32, dtype=torch.float32) * 0.01).view(1, 50, 32)
-    timestep = torch.sin(torch.arange(720 * 2, dtype=torch.float32) * 0.005).view(1, 1, 1440)
-    vlm_kv = torch.cos(torch.arange(16 * 320, dtype=torch.float32) * 0.01).view(1, 16, 320)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-    torch.onnx.export(
-        model, (noisy_actions, timestep, vlm_kv), onnx_path,
-        input_names=["noisy_actions", "timestep", "vlm_kv"],
-        output_names=["predicted_actions"], opset_version=17, dynamo=False,
-    )
-
-
-def bench_smolvla(model_name):
-    import onnxruntime as ort
-
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    root_dir = os.path.dirname(os.path.dirname(script_dir))
-    onnx_path = os.path.join(root_dir, "models", model_name, "smolvla.onnx")
-
-    print("[onnxruntime] exporting SmolVLA to ONNX...", file=sys.stderr)
-    if os.path.isfile(onnx_path):
-        os.remove(onnx_path)
-    os.makedirs(os.path.dirname(onnx_path), exist_ok=True)
-
-    providers = _get_providers()
-    t0 = time.perf_counter()
-    export_smolvla_onnx(onnx_path)
-    sess = ort.InferenceSession(onnx_path, providers=providers)
-    compile_s = time.perf_counter() - t0
-
-    # Match PyTorch bench inputs.
-    noisy_actions = np.sin(np.arange(50 * 32, dtype=np.float32) * 0.01).reshape(1, 50, 32)
-    timestep = np.sin(np.arange(720 * 2, dtype=np.float32) * 0.005).reshape(1, 1, 1440)
-    vlm_kv = np.cos(np.arange(16 * 320, dtype=np.float32) * 0.01).reshape(1, 16, 320)
-
-    feeds = {"noisy_actions": noisy_actions, "timestep": timestep, "vlm_kv": vlm_kv}
-    sess.run(None, feeds)
-    t0 = time.perf_counter()
-    outputs = sess.run(None, feeds)
-    inference_ms = (time.perf_counter() - t0) * 1000.0
-    pred = outputs[0]
-
-    # MSE loss against zeros.
-    loss = float(np.mean(pred ** 2))
-
-    emit(model_name, compile_s, inference_ms, 0.0, pred, loss, sess)
-
-
-def emit(model_name, compile_s, inference_ms, latency_ms, logits, loss, sess=None):
-    import onnxruntime as ort
-
-    logits_np = np.asarray(logits, dtype=np.float32)
-    logits_hash = sha256_f32(logits_np)
-    logits_flat = logits_np.flatten()
-    logits_sample = [round(float(v), 6) for v in logits_flat[:16]]
-
-    if sess is not None:
-        device, gpu_name, backend = _provider_label(sess)
-    else:
-        device, gpu_name, backend = "cpu", "cpu", "CPUExecutionProvider"
-
+    cuda = backend == "CUDAExecutionProvider"
+    matmul = "f32" if strict or not cuda else "tf32"
+    precision = {
+        "comparison_class": "strict-f32" if strict else "accelerated",
+        "tensor_storage": "f32",
+        "accumulation": "f32",
+        "output": "f32",
+        "matmul_inputs": matmul,
+        "convolution_inputs": matmul,
+        "reduced_precision_allowed": matmul != "f32",
+        "provider_options": {"use_tf32": not strict} if cuda else None,
+    }
+    flat = output.astype("<f4").ravel()
+    inf_summary, lat_summary = summary(inf_samples), summary(lat_samples)
     result = {
         "framework": "onnxruntime",
         "model": model_name,
         "device": device,
         "gpu_name": gpu_name,
-        "onnxruntime_version": ort.__version__,
         "backend": backend,
+        "onnxruntime_version": ort.__version__,
+        "status": "partial" if training_requested else "ok",
+        "training_unavailable": "ONNX Runtime runner is inference only" if training_requested else None,
+        "protocol": {
+            "name": PROTOCOL,
+            "training_requested": training_requested,
+            "training_supported": False,
+            "synthetic_parameter_init": pt.SYNTHETIC_PARAMETER_INIT,
+            "warmup_runs": warmup_runs,
+            "warmup_seconds": WARMUP_SECONDS,
+            "warmup": {"inference": inf_warmup, "latency": lat_warmup},
+            "measurement_runs": measurement_runs,
+            "statistic": "median",
+            "timing_scope": "host wall time of a synchronous Run(); device-resident inputs via IOBinding; "
+                            "no output readback",
+            "compile_scope": "torch.onnx export plus InferenceSession creation of the measured graph; "
+                             "the separate static latency graph is excluded",
+            "graph": "PyTorch runner's model and inputs, exported with static shapes (opset 17)",
+        },
+        "precision": precision,
+        "environment": {"python_version": platform.python_version(), "platform": platform.platform(),
+                        "torch_version": torch.__version__},
         "timings": {
-            "compile_s": round(compile_s, 2),
-            "inference_ms": round(inference_ms, 3),
-            "latency_ms": round(latency_ms, 3),
-            "training_ms": 0.0,
+            "compile_s": round(compile_s, 3),
+            "inference_ms": round(inf_summary["median"], 3),
+            "latency_ms": round(lat_summary["median"], 3),
+            "training_ms": None,
         },
+        "timing_samples_ms": {"inference": inf_samples, "latency": lat_samples, "training": None},
+        "timing_summary_ms": {"inference": inf_summary, "latency": lat_summary, "training": None},
         "outputs": {
-            "logits_hash": logits_hash,
-            "logits_sample": logits_sample,
-            "loss": round(float(loss), 6),
+            "logits_hash": "sha256:" + hashlib.sha256(flat.tobytes()).hexdigest(),
+            "output_shape": list(output.shape),
+            "logits_sample": [round(v, 6) for v in strided_sample(flat)],
+            "loss": round(loss, 6),
+            "grad_norm": None,
+            "gradient_norms": {},
         },
+        "load_s": round(load_s, 3),
+        "latency_compile_s": round(lat_compile_s, 3),
     }
+    if model_type == "causal_lm":
+        result["workload_metrics"] = {
+            "prefill_ms": round(inf_summary["median"], 3),
+            "prefill_tokens": int(inputs["input_ids"].shape[1]),
+            "stateless_one_token_ms": round(lat_summary["median"], 3),
+            "has_kv_cache": False,
+            "decode_ms": None,
+        }
     print(json.dumps(result))
 
 
 def main():
     model_name = sys.argv[1] if len(sys.argv) > 1 else "SmolLM2-135M"
-    spec = MODEL_REGISTRY.get(model_name)
-    if spec is None:
-        print(f"Unknown model: {model_name}. Available: {list(MODEL_REGISTRY.keys())}", file=sys.stderr)
+    if model_name not in SUPPORTED_MODELS:
+        log(f"unsupported model: {model_name}. Available: {list(SUPPORTED_MODELS)}")
         sys.exit(1)
-
     if os.environ.get("INFERENA_DRY_RUN") == "1":
-        print(f"[onnxruntime] dry-run OK: {model_name} ({spec['type']})", file=sys.stderr)
+        log(f"dry-run OK: {model_name}")
         sys.exit(0)
-
-    model_type = spec["type"]
-    if model_type == "causal_lm":
-        bench_causal_lm(model_name)
-    elif model_type == "resnet":
-        bench_resnet(model_name)
-    elif model_type == "whisper":
-        bench_whisper(model_name)
-    elif model_type == "smolvla":
-        bench_smolvla(model_name)
-    elif model_type == "sd_unet":
-        bench_sd(model_name)
-    else:
-        print(f"[onnxruntime] unsupported: {model_type}", file=sys.stderr)
-        sys.exit(1)
+    bench(model_name)
 
 
 if __name__ == "__main__":

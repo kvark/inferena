@@ -16,6 +16,11 @@ if ! "$PYTHON" -c "from max import engine" 2>/dev/null; then
     exit 1
 fi
 
+case "$MODEL" in
+    SmolLM2-*) ;;
+    *) echo "[max] $MODEL: unsupported model (only the SmolLM2 family is implemented)" >&2; exit 1 ;;
+esac
+
 # Log backend info.
 "$PYTHON" -c "
 from max.driver import CPU

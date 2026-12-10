@@ -412,6 +412,7 @@ def bench_smollm2(model_name):
         "protocol": {
             "name": PROTOCOL,
             "training_requested": training_requested,
+            "training_supported": False,
             "warmup_runs": warmup_runs,
             "warmup_seconds": WARMUP_SECONDS,
             "warmup": {"inference": inf_warmup, "latency": lat_warmup},

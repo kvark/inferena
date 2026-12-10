@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# GGML benchmark runner (llama.cpp + whisper.cpp).
-# Uses llama-cpp-python for LLMs, whisper-cli for audio models.
+# GGML benchmark runner (llama.cpp; Whisper via CTranslate2).
+# Uses llama-cpp-python for LLMs, CTranslate2 (faster-whisper) for Whisper.
 # Usage: ./run.sh <model_name>
 set -euo pipefail
 
@@ -16,7 +16,7 @@ case "$MODEL" in
         BACKEND="llama.cpp"
         ;;
     Whisper-tiny)
-        BACKEND="whisper.cpp"
+        BACKEND="ctranslate2"
         ;;
     *)
         echo "Unknown model: $MODEL. Available: SmolLM2-135M Whisper-tiny" >&2
@@ -98,9 +98,11 @@ print("yes" if llama_supports_gpu_offload() else "no")
             fi
         fi
     fi
-elif [ "$BACKEND" = "whisper.cpp" ]; then
-    if ! "$PYTHON" -c "import faster_whisper" 2>/dev/null; then
-        echo "[ggml] faster-whisper not found. Install via: pip install faster-whisper" >&2
+elif [ "$BACKEND" = "ctranslate2" ]; then
+    # The encoder runs on CTranslate2 (faster-whisper's engine); the synthetic
+    # checkpoint is built with transformers and converted in memory.
+    if ! "$PYTHON" -c "import ctranslate2, transformers, torch" 2>/dev/null; then
+        echo "[ggml] ctranslate2/transformers not found. Install via requirements-common.txt (faster-whisper)" >&2
         exit 1
     fi
 fi
@@ -114,7 +116,9 @@ fi
 # --- SmolLM2 via llama.cpp ---
 if [ "$BACKEND" = "llama.cpp" ]; then
     MODEL_DIR="$ROOT_DIR/models/$MODEL"
-    GGUF_FILE="$MODEL_DIR/model-f32.gguf"
+    # Versioned name: bump when convert_to_gguf.py changes the tensor layout so
+    # a stale conversion is never reused (v1 lacked the q/k RoPE permutation).
+    GGUF_FILE="$MODEL_DIR/model-f32-v2.gguf"
 
     if [ ! -f "$GGUF_FILE" ]; then
         echo "[ggml] converting safetensors to GGUF..." >&2
@@ -142,7 +146,7 @@ if hf_id:
     exec "$PYTHON" "$SCRIPT_DIR/bench.py" "$MODEL" "$GGUF_FILE"
 fi
 
-# --- Whisper-tiny via whisper.cpp ---
-if [ "$BACKEND" = "whisper.cpp" ]; then
+# --- Whisper-tiny encoder via CTranslate2 (whisper.cpp exposes no encoder states) ---
+if [ "$BACKEND" = "ctranslate2" ]; then
     exec "$PYTHON" "$SCRIPT_DIR/bench_whisper.py"
 fi

@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod whisper;
+
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const PROTOCOL: &str = "inferena-npu-v1";
@@ -403,6 +405,10 @@ struct Run {
     inference: Measured,
     latency: Measured,
     placement: serde_json::Value,
+    /// What the workload is, for the protocol object.
+    notes: &'static str,
+    load_scope: &'static str,
+    synthetic_parameter_init: Option<&'static str>,
 }
 
 fn bench_smollm2(settings: &Settings, model_name: &str, device: npu::Device) -> Res<Run> {
@@ -479,6 +485,58 @@ fn bench_smollm2(settings: &Settings, model_name: &str, device: npu::Device) -> 
         inference,
         latency,
         placement,
+        notes: "HF Llama stateless forward, full-sequence logits; bf16 checkpoint \
+            weights as stored; f32 activations; causal attention without a KV cache",
+        load_scope: "checkpoint read and parameter binding",
+        synthetic_parameter_init: None,
+    })
+}
+
+fn bench_whisper(settings: &Settings, device: npu::Device) -> Res<Run> {
+    let t0 = Instant::now();
+    let (graph, parameters) = whisper::encoder();
+    let mut session = Session::try_with_graphs(vec![graph], &settings.session)?;
+    let session_s = t0.elapsed().as_secs_f64();
+    let inference = placement(&session, 0);
+    if !session.has_npu() || inference["cpu_matrix_products"] == inference["matrix_products"] {
+        return Err(format!(
+            "unsupported: {} takes none of Whisper-tiny's matrix products",
+            device.name
+        )
+        .into());
+    }
+
+    let t0 = Instant::now();
+    parameters.bind(&mut session);
+    let load_s = t0.elapsed().as_secs_f64();
+
+    let t0 = Instant::now();
+    session.run_entry(0);
+    let compile_s = session_s + t0.elapsed().as_secs_f64();
+
+    let measured = measure(settings, || session.run_entry(0));
+    let hidden: Vec<f32> = session.output_of::<f32>(0, 0).to_vec();
+    // Latency is the same 30 s forward, as in the PyTorch and Candle runners.
+    let latency = measure(settings, || session.run_entry(0));
+    let loss = hidden.iter().map(|&h| (h as f64).powi(2)).sum::<f64>() / hidden.len() as f64;
+    Ok(Run {
+        model: "Whisper-tiny".to_string(),
+        backend: backend_label(&device),
+        device,
+        logits: hidden,
+        shape: vec![1, whisper::FRAMES, whisper::WIDTH],
+        loss,
+        load_s,
+        compile_s,
+        session_s,
+        inference: measured,
+        latency,
+        placement: serde_json::json!({ "inference": inference }),
+        notes: "HF WhisperEncoder, last_hidden_state of a 30 s spectrogram; loss = \
+            mean(h^2); synthetic parameters with matrices rounded to bf16 and vectors \
+            in f32; f32 activations; latency repeats the full forward",
+        load_scope: "synthetic parameter generation and binding",
+        synthetic_parameter_init: Some(whisper::SYNTHETIC_PARAMETER_INIT),
     })
 }
 
@@ -539,7 +597,7 @@ fn emit(settings: &Settings, run: Run) -> Res<()> {
                 is done; resident inputs; outputs left in the session's shared pool",
             "compile_scope": "Session construction for both entries (placement and \
                 NPU code generation, no vendor compiler), then the first run of each",
-            "load_scope": "checkpoint read and parameter binding",
+            "load_scope": run.load_scope,
             "session_construction_s": round(run.session_s, 3),
             "placement_policy": "npu's cost model: an operation that the NPU takes goes \
                 there unless the CPU is estimated faster by more than cpu_weight; the rest \
@@ -548,8 +606,7 @@ fn emit(settings: &Settings, run: Run) -> Res<()> {
                 w if w.is_finite() => serde_json::json!(w),
                 w => serde_json::json!(w.to_string()),
             },
-            "notes": "HF Llama stateless forward, full-sequence logits; bf16 checkpoint \
-                weights as stored; f32 activations; causal attention without a KV cache",
+            "notes": run.notes,
         },
         "placement": run.placement,
         "precision": {
@@ -583,13 +640,18 @@ fn emit(settings: &Settings, run: Run) -> Res<()> {
         },
         "load_s": round(run.load_s, 3),
     });
-    result["workload_metrics"] = serde_json::json!({
-        "prefill_ms": result["timings"]["inference_ms"],
-        "prefill_tokens": PREFILL_TOKENS,
-        "stateless_one_token_ms": result["timings"]["latency_ms"],
-        "has_kv_cache": false,
-        "decode_ms": null,
-    });
+    if let Some(init) = run.synthetic_parameter_init {
+        result["protocol"]["synthetic_parameter_init"] = serde_json::json!(init);
+    }
+    if run.model.starts_with("SmolLM2") {
+        result["workload_metrics"] = serde_json::json!({
+            "prefill_ms": result["timings"]["inference_ms"],
+            "prefill_tokens": PREFILL_TOKENS,
+            "stateless_one_token_ms": result["timings"]["latency_ms"],
+            "has_kv_cache": false,
+            "decode_ms": null,
+        });
+    }
     eprintln!(
         "[npu] {} on {}: inference {:.3} ms, latency {:.3} ms, loss {:.6}",
         run.model,
@@ -604,7 +666,12 @@ fn emit(settings: &Settings, run: Run) -> Res<()> {
 
 fn main() -> Res<()> {
     let model_name = std::env::args().nth(1).unwrap_or("SmolLM2-135M".into());
-    let supported = ["SmolLM2-135M", "SmolLM2-360M", "SmolLM2-1.7B"];
+    let supported = [
+        "SmolLM2-135M",
+        "SmolLM2-360M",
+        "SmolLM2-1.7B",
+        "Whisper-tiny",
+    ];
     if !supported.contains(&model_name.as_str()) {
         eprintln!(
             "[npu] Unknown model: {model_name}. Supported: {}",
@@ -632,6 +699,9 @@ fn main() -> Res<()> {
         eprintln!("[npu] dry-run OK: {model_name}");
         return Ok(());
     }
-    let run = bench_smollm2(&settings, &model_name, device)?;
+    let run = match model_name.as_str() {
+        "Whisper-tiny" => bench_whisper(&settings, device)?,
+        _ => bench_smollm2(&settings, &model_name, device)?,
+    };
     emit(&settings, run)
 }

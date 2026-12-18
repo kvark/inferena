@@ -273,10 +273,12 @@ mod tests {
                     ..MatrixTypes::F32_AS_F16
                 },
                 splits: 1,
+                specialize: false,
             },
             Kernel::CooperativeTyped {
                 types: MatrixTypes::F32_AS_F16,
                 splits: 1,
+                specialize: false,
             },
         ] {
             plan.dispatches.push(Dispatch {

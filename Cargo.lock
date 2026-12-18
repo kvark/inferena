@@ -4486,6 +4486,7 @@ version = "0.1.0"
 dependencies = [
  "hex",
  "npu",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -5575,7 +5576,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 [[package]]
 name = "npu"
 version = "0.1.0"
-source = "git+https://github.com/kvark/npu?rev=cfd5ee274badaa34a984789848147e1c1918a2d9#cfd5ee274badaa34a984789848147e1c1918a2d9"
+source = "git+https://github.com/kvark/npu?rev=bf8c22e8af3d596a680d9d6710dc286ce61b0318#bf8c22e8af3d596a680d9d6710dc286ce61b0318"
 dependencies = [
  "libc",
  "log",

@@ -17,8 +17,9 @@
 //! profile. It also refuses to run without an NPU: the library's CPU
 //! fallback is a reference, not the engine under test.
 
-use npu::{DType, Graph, Op, Session, SessionDesc, TensorType};
+use npu::{DType, Graph, NodeId, Op, Session, SessionDesc, TensorType};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -360,36 +361,55 @@ fn bind_parameters(session: &mut Session, data: &[u8]) -> Res<()> {
 
 /// Where an entry's operations run: how many the CPU takes of those that
 /// compute, and why, counted by kind.
-fn placement(session: &Session, entry: usize) -> serde_json::Value {
-    let graph = session.graph_of(entry);
-    let computing = graph.nodes().iter().filter(|n| n.op.computes()).count();
-    let mut reasons = std::collections::BTreeMap::<String, usize>::new();
-    let cpu = session.cpu_operations_of(entry);
-    for (id, why) in &cpu {
-        let node = graph.node(*id);
-        let kind = format!("{:?}", node.op);
-        let kind = kind.split([' ', '(', '{']).next().unwrap_or_default();
-        *reasons
-            .entry(format!("{kind} {:?}: {why}", node.ty.shape))
-            .or_default() += 1;
+#[derive(serde::Serialize)]
+struct Placement {
+    operations: usize,
+    npu_operations: usize,
+    cpu_operations: usize,
+    matrix_products: usize,
+    cpu_matrix_products: usize,
+    cpu_operations_by_reason: BTreeMap<String, usize>,
+}
+
+impl Placement {
+    fn of(session: &Session, entry: usize) -> Self {
+        let graph = session.graph_of(entry);
+        let is_product = |id: NodeId| matches!(graph.node(id).op, Op::MatMul { .. });
+        let cpu = session.cpu_operations_of(entry);
+        let mut cpu_operations_by_reason = BTreeMap::new();
+        for (id, why) in &cpu {
+            let node = graph.node(*id);
+            let kind = format!("{:?}", node.op);
+            let kind = kind.split([' ', '(', '{']).next().unwrap_or_default();
+            let key = format!("{kind} {:?}: {why}", node.ty.shape);
+            *cpu_operations_by_reason.entry(key).or_default() += 1;
+        }
+        let operations = graph.nodes().iter().filter(|n| n.op.computes()).count();
+        Placement {
+            operations,
+            npu_operations: operations - cpu.len(),
+            cpu_operations: cpu.len(),
+            matrix_products: (0..graph.nodes().len() as NodeId)
+                .filter(|&id| is_product(id))
+                .count(),
+            cpu_matrix_products: cpu.iter().filter(|&&(id, _)| is_product(id)).count(),
+            cpu_operations_by_reason,
+        }
     }
-    let products = graph
-        .nodes()
-        .iter()
-        .filter(|n| matches!(n.op, Op::MatMul { .. }))
-        .count();
-    let cpu_products = cpu
-        .iter()
-        .filter(|(id, _)| matches!(graph.node(*id).op, Op::MatMul { .. }))
-        .count();
-    serde_json::json!({
-        "operations": computing,
-        "npu_operations": computing - cpu.len(),
-        "cpu_operations": cpu.len(),
-        "matrix_products": products,
-        "cpu_matrix_products": cpu_products,
-        "cpu_operations_by_reason": reasons,
-    })
+
+    /// Refuses a run whose NPU takes none of the matrix products: npu's CPU
+    /// path is a reference, not the engine under test, and the harness skips
+    /// what it reports as unsupported.
+    fn require_npu(&self, session: &Session, device: &npu::Device, model: &str) -> Res<()> {
+        if session.has_npu() && self.cpu_matrix_products < self.matrix_products {
+            return Ok(());
+        }
+        Err(format!(
+            "unsupported: {} takes none of {model}'s matrix products",
+            device.name
+        )
+        .into())
+    }
 }
 
 struct Run {
@@ -428,14 +448,8 @@ fn bench_smollm2(settings: &Settings, model_name: &str, device: npu::Device) -> 
     ];
     let mut session = Session::try_with_graphs(graphs, &settings.session)?;
     let session_s = t0.elapsed().as_secs_f64();
-    let prefill = placement(&session, 0);
-    if !session.has_npu() || prefill["cpu_matrix_products"] == prefill["matrix_products"] {
-        return Err(format!(
-            "unsupported: {} takes none of {model_name}'s matrix products",
-            device.name
-        )
-        .into());
-    }
+    let prefill = Placement::of(&session, 0);
+    prefill.require_npu(&session, &device, model_name)?;
 
     eprintln!("[npu] loading {}", weights_path.display());
     let t0 = Instant::now();
@@ -470,7 +484,7 @@ fn bench_smollm2(settings: &Settings, model_name: &str, device: npu::Device) -> 
     let loss = cross_entropy(&logits, config.vocab, &labels);
     let placement = serde_json::json!({
         "inference": prefill,
-        "latency": placement(&session, 1),
+        "latency": Placement::of(&session, 1),
     });
     Ok(Run {
         model: model_name.to_string(),
@@ -497,14 +511,8 @@ fn bench_whisper(settings: &Settings, device: npu::Device) -> Res<Run> {
     let (graph, parameters) = whisper::encoder();
     let mut session = Session::try_with_graphs(vec![graph], &settings.session)?;
     let session_s = t0.elapsed().as_secs_f64();
-    let inference = placement(&session, 0);
-    if !session.has_npu() || inference["cpu_matrix_products"] == inference["matrix_products"] {
-        return Err(format!(
-            "unsupported: {} takes none of Whisper-tiny's matrix products",
-            device.name
-        )
-        .into());
-    }
+    let inference = Placement::of(&session, 0);
+    inference.require_npu(&session, &device, "Whisper-tiny")?;
 
     let t0 = Instant::now();
     parameters.bind(&mut session);

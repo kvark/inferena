@@ -30,6 +30,7 @@ links in the results tables always point to the exact revision tested.
 | [Luminal](https://github.com/luminal-ai/luminal) | Rust | CUDA / Metal |
 | [Meganeura](https://github.com/kvark/meganeura) | Rust | blade (Vulkan / Metal) |
 | [Inferi](https://github.com/dimforge/inferi)[^inferi] | Rust | wgpu (Vulkan / Metal) / CUDA |
+| [npu](https://github.com/kvark/npu)[^npu] | Rust | NPU: AMD XDNA / Intel NPU 4 / Apple Neural Engine / Hexagon |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp) | C++ | CUDA / Metal / Vulkan / CPU |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | Python/C++ | CUDA / TensorRT / DirectML / CPU |
 | [JAX](https://github.com/jax-ml/jax) | Python | CUDA / TPU / CPU |
@@ -43,6 +44,24 @@ links in the results tables always point to the exact revision tested.
     `cargo install cargo-gpu --version 0.10.0-alpha.1 && cargo gpu install`,
     then set `INFERENA_ENABLE_INFERI=1`. Other frameworks are unaffected;
     `run.sh` builds only the crates the requested `--frameworks` need.
+
+[^npu]: Inference only, on a neural processing unit rather than a GPU: npu
+    generates the NPU's code itself, through the kernel driver, with no
+    vendor SDK. The runner covers the SmolLM2 family, which joins
+    `--inference-only` comparisons, and Whisper-tiny's encoder. SmolLM2
+    weights stay in the checkpoint's bf16; Whisper's shared synthetic
+    matrices are rounded to bf16, its vectors kept in f32. XDNA and Intel
+    NPU 4 multiply bf16 into f32 sums, the Neural Engine computes in fp16,
+    so the strict-f32 profile is refused. Operations the NPU does not take,
+    or that npu's cost model finds faster on the host, run on the CPU; each
+    result lists where every operation ran and why
+    (`INFERENA_NPU_CPU_WEIGHT=inf` puts all it can on the NPU). Results
+    tables give its rows a platform section of their own, headed
+    `NPU: <device> + <host CPU>`, with their own best values, so an NPU is
+    never ranked against the machine's GPU. It refuses to run without an
+    NPU, since its CPU path is a reference rather than the engine under
+    test. On Linux it needs `/dev/accel/accel0`, usually through the
+    `render` group.
 
 [^max]: Inference only — MAX has no autograd. The runner covers the SmolLM2
     family and joins `--inference-only` comparisons. Its strict-f32 profile
@@ -65,6 +84,7 @@ links in the results tables always point to the exact revision tested.
 | Luminal | CUDA | Metal | — |
 | Meganeura | Vulkan | Metal | Vulkan |
 | Inferi | CUDA, Vulkan | Metal | CUDA, Vulkan |
+| npu | AMD XDNA, Intel NPU 4 | Neural Engine | — |
 | llama.cpp | CUDA, Vulkan, CPU | Metal, CPU | CUDA, Vulkan, CPU |
 | MLX | — | Metal | — |
 

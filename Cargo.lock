@@ -4481,6 +4481,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "inferena-npu"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "npu",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "inferi"
 version = "0.1.0"
 source = "git+https://github.com/dimforge/inferi#19137777917d47ead0aab178a971629cdbad4c82"
@@ -5561,6 +5572,15 @@ name = "noop_proc_macro"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
+
+[[package]]
+name = "npu"
+version = "0.1.0"
+source = "git+https://github.com/kvark/npu?rev=bf8c22e8af3d596a680d9d6710dc286ce61b0318#bf8c22e8af3d596a680d9d6710dc286ce61b0318"
+dependencies = [
+ "libc",
+ "log",
+]
 
 [[package]]
 name = "ntapi"

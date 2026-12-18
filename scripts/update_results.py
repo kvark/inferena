@@ -143,8 +143,21 @@ def _normalize_platform(name):
     return " ".join(words)
 
 
+# The harness heads the rows of a neural processing unit with this, so they
+# form a platform section of their own, apart from the machine's GPU.
+NPU_PREFIX = "NPU: "
+
+
+def _is_npu_platform(name):
+    return name.startswith(NPU_PREFIX)
+
+
 def _platforms_match(a, b):
     """Check if two platform names refer to the same machine."""
+    # An NPU section never stands for its host's GPU or CPU section: "NPU:
+    # Apple Neural Engine (M2)" would otherwise match "Apple M2".
+    if _is_npu_platform(a) != _is_npu_platform(b):
+        return False
     if a.lower() == b.lower():
         return True
     na, nb = _normalize_platform(a), _normalize_platform(b)
@@ -188,46 +201,38 @@ def merge_results(md_path, new_rows, platform_name):
     # Group existing rows by platform
     existing_groups = group_by_platform(existing_rows)
 
-    # Group new rows by platform (should be just one platform)
-    new_groups = group_by_platform(new_rows)
-    if not new_groups:
+    if not new_rows:
         print(f"Warning: no data rows in new results", file=sys.stderr)
         return False
 
-    # The new rows use the gpu_name from the harness. We need to match/replace
-    # based on the user-provided platform_name.
-    # Rewrite the first cell of the first new row to use platform_name.
-    new_platform_rows = []
-    for i, row in enumerate(new_rows):
-        if i == 0:
-            # Replace the first cell with the platform name
+    # The harness prints a section for the run's platform, then one for each
+    # NPU it used. The run's section takes the user-provided platform_name;
+    # an NPU's keeps the name the harness gave it.
+    new_sections = []  # [[name, rows]]
+    for row in new_rows:
+        name = extract_platform(row)
+        if not new_sections or _is_npu_platform(name):
+            new_sections.append([name if _is_npu_platform(name) else platform_name, []])
+        new_sections[-1][1].append(row)
+    for name, rows in new_sections:
+        for i, row in enumerate(rows):
             cells = row.split("|")
             if len(cells) >= 3:
-                cells[1] = f" {platform_name} "
-                row = "|".join(cells)
-        else:
-            # Continuation rows: ensure first cell is empty
-            cells = row.split("|")
-            if len(cells) >= 3:
-                cells[1] = " "
-                row = "|".join(cells)
-        new_platform_rows.append(row)
+                cells[1] = f" {name} " if i == 0 else " "
+                rows[i] = "|".join(cells)
 
-    # Check if platform already exists (fuzzy match)
-    replaced = False
-    updated_groups = []
-    for existing_name, existing_group_rows in existing_groups:
-        if _platforms_match(existing_name, platform_name):
-            # Replace this platform's rows
-            updated_groups.append((platform_name, new_platform_rows))
-            replaced = True
-            print(f"Replaced platform '{existing_name}' with '{platform_name}' ({len(new_platform_rows)} rows)", file=sys.stderr)
+    updated_groups = list(existing_groups)
+    for name, rows in new_sections:
+        # Replace the rows of the platform's existing section (fuzzy match),
+        # or append a section for a new platform.
+        for i, (existing_name, _rows) in enumerate(updated_groups):
+            if _platforms_match(existing_name, name):
+                updated_groups[i] = (name, rows)
+                print(f"Replaced platform '{existing_name}' with '{name}' ({len(rows)} rows)", file=sys.stderr)
+                break
         else:
-            updated_groups.append((existing_name, existing_group_rows))
-
-    if not replaced:
-        updated_groups.append((platform_name, new_platform_rows))
-        print(f"Added new platform '{platform_name}' ({len(new_platform_rows)} rows)", file=sys.stderr)
+            updated_groups.append((name, rows))
+            print(f"Added new platform '{name}' ({len(rows)} rows)", file=sys.stderr)
 
     # Rebuild the table
     all_rows = []

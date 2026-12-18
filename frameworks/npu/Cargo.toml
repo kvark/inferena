@@ -1,0 +1,17 @@
+[package]
+name = "inferena-npu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "npu (vendor-free NPU inference) benchmark runner for inferena"
+
+[[bin]]
+name = "inferena-npu"
+path = "src/main.rs"
+
+[dependencies]
+npu = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+hex = "0.4"

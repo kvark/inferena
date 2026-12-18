@@ -5575,7 +5575,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 [[package]]
 name = "npu"
 version = "0.1.0"
-source = "git+https://github.com/kvark/npu?rev=d31b6051109fa25f1b7ace98e0fe9931168e405a#d31b6051109fa25f1b7ace98e0fe9931168e405a"
+source = "git+https://github.com/kvark/npu?rev=cfd5ee274badaa34a984789848147e1c1918a2d9#cfd5ee274badaa34a984789848147e1c1918a2d9"
 dependencies = [
  "libc",
  "log",

@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod smolvla;
+mod synthetic;
 mod whisper;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -517,6 +519,7 @@ fn bench_whisper(settings: &Settings, device: npu::Device) -> Res<Run> {
     let t0 = Instant::now();
     parameters.bind(&mut session);
     let load_s = t0.elapsed().as_secs_f64();
+    session.set("mel", &whisper::spectrogram());
 
     let t0 = Instant::now();
     session.run_entry(0);
@@ -544,7 +547,64 @@ fn bench_whisper(settings: &Settings, device: npu::Device) -> Res<Run> {
             mean(h^2); synthetic parameters with matrices rounded to bf16 and vectors \
             in f32; f32 activations; latency repeats the full forward",
         load_scope: "synthetic parameter generation and binding",
-        synthetic_parameter_init: Some(whisper::SYNTHETIC_PARAMETER_INIT),
+        synthetic_parameter_init: Some(synthetic::INIT),
+    })
+}
+
+fn bench_smolvla(settings: &Settings, device: npu::Device) -> Res<Run> {
+    // The chunk of actions, and one action for latency, as PyTorch's
+    // `prepare_latency_inputs`: all 16 states of the VLM either way.
+    let t0 = Instant::now();
+    let (chunk, parameters) = smolvla::expert(smolvla::ACTIONS);
+    let (one, _) = smolvla::expert(1);
+    let mut session = Session::try_with_graphs(vec![chunk, one], &settings.session)?;
+    let session_s = t0.elapsed().as_secs_f64();
+    let inference = Placement::of(&session, 0);
+    inference.require_npu(&session, &device, "SmolVLA")?;
+
+    let t0 = Instant::now();
+    parameters.bind(&mut session);
+    let load_s = t0.elapsed().as_secs_f64();
+    let [actions, timestep, vlm] = smolvla::inputs();
+    for (index, actions) in [(0, &actions[..]), (1, &actions[..smolvla::ACTION])] {
+        let mut entry = session.entry(index);
+        entry.set("actions", actions);
+        entry.set("timestep", &timestep);
+        entry.set("vlm", &vlm);
+        entry.set("pos", &[0u32]);
+    }
+
+    let t0 = Instant::now();
+    session.run_entry(0);
+    session.run_entry(1);
+    let compile_s = session_s + t0.elapsed().as_secs_f64();
+
+    let measured = measure(settings, || session.run_entry(0));
+    let output: Vec<f32> = session.output_of::<f32>(0, 0).to_vec();
+    let latency = measure(settings, || session.run_entry(1));
+    let loss = output.iter().map(|&y| (y as f64).powi(2)).sum::<f64>() / output.len() as f64;
+    Ok(Run {
+        model: "SmolVLA".to_string(),
+        backend: backend_label(&device),
+        device,
+        logits: output,
+        shape: vec![1, smolvla::ACTIONS, smolvla::ACTION],
+        loss,
+        load_s,
+        compile_s,
+        session_s,
+        inference: measured,
+        latency,
+        placement: serde_json::json!({
+            "inference": inference,
+            "latency": Placement::of(&session, 1),
+        }),
+        notes: "SmolVLA action expert: 50 actions, 16 layers of width 720, causal \
+            self-attention and attention to 16 VLM states in turn; loss = mean(y^2); \
+            synthetic parameters with matrices rounded to bf16 and vectors in f32; \
+            f32 activations; latency takes one action",
+        load_scope: "synthetic parameter generation and binding",
+        synthetic_parameter_init: Some(synthetic::INIT),
     })
 }
 
@@ -678,6 +738,7 @@ fn main() -> Res<()> {
         "SmolLM2-135M",
         "SmolLM2-360M",
         "SmolLM2-1.7B",
+        "SmolVLA",
         "Whisper-tiny",
     ];
     if !supported.contains(&model_name.as_str()) {
@@ -709,6 +770,7 @@ fn main() -> Res<()> {
     }
     let run = match model_name.as_str() {
         "Whisper-tiny" => bench_whisper(&settings, device)?,
+        "SmolVLA" => bench_smolvla(&settings, device)?,
         _ => bench_smollm2(&settings, &model_name, device)?,
     };
     emit(&settings, run)

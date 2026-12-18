@@ -48,15 +48,15 @@ links in the results tables always point to the exact revision tested.
 [^npu]: Inference only, on a neural processing unit rather than a GPU: npu
     generates the NPU's code itself, through the kernel driver, with no
     vendor SDK. The runner covers the SmolLM2 family, which joins
-    `--inference-only` comparisons, and Whisper-tiny's encoder. SmolLM2
-    weights stay in the checkpoint's bf16; Whisper's shared synthetic
-    matrices are rounded to bf16, its vectors kept in f32. XDNA and Intel
-    NPU 4 multiply bf16 into f32 sums, the Neural Engine computes in fp16,
-    so the strict-f32 profile is refused. Operations the NPU does not take,
-    or that npu's cost model finds faster on the host, run on the CPU; each
-    result lists where every operation ran and why
-    (`INFERENA_NPU_CPU_WEIGHT=inf` puts all it can on the NPU). Results
-    tables give its rows a platform section of their own, headed
+    `--inference-only` comparisons, Whisper-tiny's encoder and SmolVLA's
+    action expert. SmolLM2 weights stay in the checkpoint's bf16; the shared
+    synthetic matrices of the others are rounded to bf16, their vectors kept
+    in f32. XDNA and Intel NPU 4 multiply bf16 into f32 sums, the Neural
+    Engine computes in fp16, so the strict-f32 profile is refused.
+    Operations the NPU does not take, or that npu's cost model finds faster
+    on the host, run on the CPU; each result lists where every operation ran
+    and why (`INFERENA_NPU_CPU_WEIGHT=inf` puts all it can on the NPU).
+    Results tables give its rows a platform section of their own, headed
     `NPU: <device> + <host CPU>`, with their own best values, so an NPU is
     never ranked against the machine's GPU. It refuses to run without an
     NPU, since its CPU path is a reference rather than the engine under

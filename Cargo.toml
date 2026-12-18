@@ -7,6 +7,7 @@ members = [
     "frameworks/inferi",
     "frameworks/luminal",
     "frameworks/meganeura",
+    "frameworks/npu",
 ]
 
 [workspace.dependencies]
@@ -21,6 +22,7 @@ luminal_cuda_lite = { git = "https://github.com/luminal-ai/luminal", rev = "324d
 luminal_metal = { git = "https://github.com/luminal-ai/luminal", rev = "324d60172381c2a014e40cac602ca8ee377a3f32" }
 inferi = { git = "https://github.com/dimforge/inferi" }
 meganeura = { git = "https://github.com/kvark/meganeura", rev = "dc363ad865f3e43615bc031379f904376c5c557a", features = ["models"] }
+npu = { git = "https://github.com/kvark/npu", rev = "d31b6051109fa25f1b7ace98e0fe9931168e405a" }
 
 # Shared dependencies.
 serde = { version = "1", features = ["derive"] }

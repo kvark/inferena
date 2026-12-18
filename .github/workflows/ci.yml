@@ -63,14 +63,14 @@ jobs:
         include:
           - os: ubuntu-latest
             name: Linux
-            packages: "inferena-harness inferena-candle inferena-burn inferena-inferi inferena-luminal inferena-meganeura"
+            packages: "inferena-harness inferena-candle inferena-burn inferena-inferi inferena-luminal inferena-meganeura inferena-npu"
           - os: macos-latest
             name: macOS
-            packages: "inferena-harness inferena-candle inferena-burn inferena-inferi inferena-luminal inferena-meganeura"
+            packages: "inferena-harness inferena-candle inferena-burn inferena-inferi inferena-luminal inferena-meganeura inferena-npu"
           - os: windows-latest
             name: Windows
             # Burn (wgpu bleeding-edge) and Luminal have no Windows CI upstream.
-            packages: "inferena-harness inferena-candle inferena-meganeura"
+            packages: "inferena-harness inferena-candle inferena-meganeura inferena-npu"
     runs-on: ${{ matrix.os }}
     name: Check (${{ matrix.name }})
     steps:

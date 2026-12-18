@@ -212,7 +212,7 @@ while [[ $# -gt 0 ]]; do
             echo "  -h, --help                Show this help"
             echo ""
             echo "Models: $SUPPORTED_MODELS (larger SmolLM2 sizes are opt-in)"
-            echo "Frameworks: pytorch, candle, burn, inferi, luminal, meganeura, ggml, onnxruntime, max, jax, mlx"
+            echo "Frameworks: pytorch, candle, burn, inferi, luminal, meganeura, npu, ggml, onnxruntime, max, jax, mlx"
             exit 0
             ;;
         *)
@@ -454,11 +454,12 @@ print('GPU offload' if llama_supports_gpu_offload() else 'CPU only')
     echo "    inferi:    wgpu (Vulkan, Metal), CUDA"
     echo "    luminal:   CUDA, Metal          (no Vulkan/ROCm)"
     echo "    meganeura: Vulkan, Metal"
+    echo "    npu:       NPU (AMD XDNA, Intel NPU 4, Apple Neural Engine, Hexagon)"
 
     echo ""
 
     # Rust frameworks — check if binaries exist or can compile
-    RUST_FW="inferena-candle inferena-burn inferena-inferi inferena-luminal inferena-meganeura"
+    RUST_FW="inferena-candle inferena-burn inferena-inferi inferena-luminal inferena-meganeura inferena-npu"
     for pkg in $RUST_FW; do
         name="${pkg#inferena-}"
         bin="$ROOT_DIR/target/release/$pkg${EXE_SUFFIX}"
@@ -633,6 +634,7 @@ if want_framework meganeura; then WORKSPACE_CARGO_ARGS+=(-p inferena-meganeura);
 if want_framework burn; then WORKSPACE_CARGO_ARGS+=(-p inferena-burn); fi
 if want_framework candle; then WORKSPACE_CARGO_ARGS+=(-p inferena-candle); fi
 if want_framework luminal; then WORKSPACE_CARGO_ARGS+=(-p inferena-luminal); fi
+if want_framework npu; then WORKSPACE_CARGO_ARGS+=(-p inferena-npu); fi
 
 # Inferi is opt-in even when requested. It pulls khal -> khal-builder -> vortx,
 # whose build script installs the rust-gpu toolchain and prompts for consent on

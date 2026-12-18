@@ -21,6 +21,7 @@ FRAMEWORK_COLORS = {
     "burn":        "#b71c1c",
     "luminal":     "#8d6e63",
     "meganeura":   "#2ecc71",
+    "npu":         "#c2185b",
     "inferi":      "#9c27b0",
     "ggml":        "#607d8b",
     "onnxruntime": "#0078d4",

@@ -220,6 +220,7 @@ fn all_frameworks() -> Vec<&'static str> {
         "inferi",
         "luminal",
         "meganeura",
+        "npu",
         "ggml",
         "onnxruntime",
         "max",
@@ -241,6 +242,7 @@ fn framework_meta(name: &str) -> (&'static str, &'static str) {
         "luminal" => ("Luminal", "https://github.com/luminal-ai/luminal"),
         "meganeura" => ("Meganeura", "https://github.com/kvark/meganeura"),
         "inferi" => ("Inferi", "https://github.com/dimforge/inferi"),
+        "npu" => ("npu", "https://github.com/kvark/npu"),
         "ggml" => ("GGML", "https://github.com/ggerganov/ggml"),
         "onnxruntime" => ("ONNX Runtime", "https://github.com/microsoft/onnxruntime"),
         "max" => ("MAX", "https://github.com/modular/modular"),
@@ -315,6 +317,7 @@ fn framework_md_link(name: &str, extra: &serde_json::Map<String, serde_json::Val
                 }
             }
             "mlx" => "MLX",
+            "npu" => "NPU",
             "ggml" => "CPU",
             "onnxruntime" => "CPU",
             "max" => "CPU",
@@ -1639,11 +1642,11 @@ fn main() {
         && (!cli.model.starts_with("SmolLM2-")
             || frameworks
                 .iter()
-                .any(|fw| !matches!(*fw, "pytorch" | "meganeura" | "max")))
+                .any(|fw| !matches!(*fw, "pytorch" | "meganeura" | "max" | "npu")))
     {
         eprintln!(
-            "--inference-only requires SmolLM2 and a subset of -f pytorch,meganeura,max \
-             (MAX has no autograd, so it only joins inference-only comparisons)"
+            "--inference-only requires SmolLM2 and a subset of -f pytorch,meganeura,max,npu \
+             (MAX and npu have no autograd, so they only join inference-only comparisons)"
         );
         std::process::exit(2);
     }

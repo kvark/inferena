@@ -1385,6 +1385,30 @@ fn is_cpu_backend(backend: &str) -> bool {
     backend.to_uppercase().contains("CPU")
 }
 
+/// Whether a result ran on a neural processing unit. Its times are not
+/// comparable to a GPU's, and part of the work may run on the host CPU.
+fn is_npu_result(r: &BenchResult) -> bool {
+    r.device == "npu"
+}
+
+/// The platform cell that heads a result's group of rows. An NPU's label names
+/// its kind and, when reported, the host CPU that runs what the NPU cannot.
+fn platform_label(r: &BenchResult) -> String {
+    let mut label = r.gpu_name.clone();
+    if is_npu_result(r) {
+        label = format!("NPU: {label}");
+        if let Some(cpu) = r.extra.get("host_cpu").and_then(|v| v.as_str())
+            && !cpu.is_empty()
+        {
+            label = format!("{label} + {cpu}");
+        }
+    }
+    if cfg!(target_os = "windows") {
+        label.push_str(" (Windows)");
+    }
+    label
+}
+
 fn result_backend(r: &BenchResult) -> &str {
     r.extra
         .get("backend")
@@ -1393,6 +1417,15 @@ fn result_backend(r: &BenchResult) -> &str {
 }
 
 fn print_table(outcomes: &[FrameworkOutcome], successes: &[&BenchResult]) {
+    print!("{}", results_table(outcomes, successes));
+}
+
+/// The markdown results table: a platform group of rows per kind of device,
+/// each with its own best values, so an NPU's times are never set against a
+/// GPU's. Rows that failed or were skipped join the first group.
+fn results_table(outcomes: &[FrameworkOutcome], successes: &[&BenchResult]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     // Check if PyTorch (ground truth) ran successfully.
     let has_pytorch = successes.iter().any(|r| r.framework == "pytorch");
 
@@ -1425,38 +1458,6 @@ fn print_table(outcomes: &[FrameworkOutcome], successes: &[&BenchResult]) {
         successes.iter().map(|r| r.framework.clone()).collect()
     };
 
-    // Find best values only among frameworks validated for each scope.
-    let mut best_compile = f64::MAX;
-    let mut best_inference = f64::MAX;
-    let mut best_latency = f64::MAX;
-    let mut best_training = f64::MAX;
-    for o in outcomes {
-        if let FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) = o {
-            let forward_valid = matching_forward.contains(&r.framework);
-            let training_valid = matching_training.contains(&r.framework);
-            if forward_valid && r.timings.compile_s < best_compile {
-                best_compile = r.timings.compile_s;
-            }
-            if forward_valid && r.timings.inference_ms < best_inference {
-                best_inference = r.timings.inference_ms;
-            }
-            if forward_valid
-                && let Some(ms) = r.timings.latency_ms
-                && ms > 0.0
-                && ms < best_latency
-            {
-                best_latency = ms;
-            }
-            if training_valid
-                && r.timings
-                    .training_ms
-                    .is_some_and(|ms| ms > 0.0 && ms < best_training)
-            {
-                best_training = r.timings.training_ms.unwrap();
-            }
-        }
-    }
-
     let causal_lm = successes
         .iter()
         .any(|result| result.model.starts_with("SmolLM"));
@@ -1465,120 +1466,164 @@ fn print_table(outcomes: &[FrameworkOutcome], successes: &[&BenchResult]) {
     } else {
         ("Inference (ms)", "Latency (ms)")
     };
-    println!(
+    writeln!(
+        out,
         "| Platform | Framework | Compile (s) | {forward_heading} | {latency_heading} | Training (ms) | Loss |"
-    );
-    println!(
+    )
+    .unwrap();
+    writeln!(
+        out,
         "|----------|-----------|:-----------:|:--------------:|:------------:|:-------------:|:----:|"
-    );
+    )
+    .unwrap();
 
-    let mut platform_shown = false;
-    for outcome in outcomes {
-        // Skip CPU-only rows when PyTorch is on GPU.
-        if pytorch_on_gpu
-            && let FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) = outcome
-            && is_cpu_backend(result_backend(r))
-        {
-            continue;
+    // Results on an NPU form their own group; everything else, including
+    // CPU fallbacks labeled by their backend, shares the run's platform.
+    let (npu, primary): (Vec<&FrameworkOutcome>, Vec<&FrameworkOutcome>) =
+        outcomes.iter().partition(|outcome| {
+            matches!(outcome, FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) if is_npu_result(r))
+        });
+    for group in [primary, npu] {
+        // Find best values only among frameworks validated for each scope.
+        let mut best_compile = f64::MAX;
+        let mut best_inference = f64::MAX;
+        let mut best_latency = f64::MAX;
+        let mut best_training = f64::MAX;
+        for &o in &group {
+            if let FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) = o {
+                let forward_valid = matching_forward.contains(&r.framework);
+                let training_valid = matching_training.contains(&r.framework);
+                if forward_valid && r.timings.compile_s < best_compile {
+                    best_compile = r.timings.compile_s;
+                }
+                if forward_valid && r.timings.inference_ms < best_inference {
+                    best_inference = r.timings.inference_ms;
+                }
+                if forward_valid
+                    && let Some(ms) = r.timings.latency_ms
+                    && ms > 0.0
+                    && ms < best_latency
+                {
+                    best_latency = ms;
+                }
+                if training_valid
+                    && r.timings
+                        .training_ms
+                        .is_some_and(|ms| ms > 0.0 && ms < best_training)
+                {
+                    best_training = r.timings.training_ms.unwrap();
+                }
+            }
         }
 
-        // Show platform (device name) only on the first row.
-        let platform = if !platform_shown {
-            if let FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) = outcome {
-                platform_shown = true;
-                if cfg!(target_os = "windows") {
-                    format!("{} (Windows)", r.gpu_name)
+        let mut platform_shown = false;
+        for outcome in group {
+            // Skip CPU-only rows when PyTorch is on GPU.
+            if pytorch_on_gpu
+                && let FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) = outcome
+                && is_cpu_backend(result_backend(r))
+            {
+                continue;
+            }
+
+            // Show platform (device name) only on the first row.
+            let platform = if !platform_shown {
+                if let FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) = outcome {
+                    platform_shown = true;
+                    platform_label(r)
                 } else {
-                    r.gpu_name.clone()
+                    String::new()
                 }
             } else {
                 String::new()
-            }
-        } else {
-            String::new()
-        };
+            };
 
-        match outcome {
-            FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) => {
-                let link = framework_md_link(&r.framework, &r.extra);
-                let forward_valid = matching_forward.contains(&r.framework);
-                let training_valid = matching_training.contains(&r.framework);
+            match outcome {
+                FrameworkOutcome::Ok(r) | FrameworkOutcome::Partial(r) => {
+                    let link = framework_md_link(&r.framework, &r.extra);
+                    let forward_valid = matching_forward.contains(&r.framework);
+                    let training_valid = matching_training.contains(&r.framework);
 
-                let fmt_val = |val: f64, best: f64, is_time: bool, valid: bool| -> String {
-                    let s = if is_time && val == 0.0 {
-                        "—".to_string()
-                    } else if is_time && val < 10.0 {
-                        // Sub-10ms values need a decimal to distinguish e.g.
-                        // 2.5ms inference from 3.4ms training — otherwise both
-                        // round to "3" and the visual extension vanishes.
-                        format!("{:.1}", val)
-                    } else if is_time {
-                        format!("{:.0}", val)
-                    } else {
-                        format!("{:.2}", val)
-                    };
-                    if !valid {
-                        format!("~~{s}~~")
-                    } else if val > 0.0 && (val - best).abs() < 0.01 {
-                        format!("**{s}**")
-                    } else {
-                        s
-                    }
-                };
-
-                let compile = fmt_val(r.timings.compile_s, best_compile, false, forward_valid);
-                let inference =
-                    fmt_val(r.timings.inference_ms, best_inference, true, forward_valid);
-                let latency = r.timings.latency_ms.map_or_else(
-                    || "unavailable".to_string(),
-                    |ms| fmt_val(ms, best_latency, true, forward_valid),
-                );
-                let training = r.timings.training_ms.map_or_else(
-                    || {
-                        if training_unsupported(r) {
+                    let fmt_val = |val: f64, best: f64, is_time: bool, valid: bool| -> String {
+                        let s = if is_time && val == 0.0 {
                             "—".to_string()
-                        } else if r.extra
-                            .get("protocol")
-                            .and_then(|p| p.get("training_requested"))
-                            == Some(&serde_json::Value::Bool(true))
-                        {
-                            "failed / unavailable".to_string()
+                        } else if is_time && val < 10.0 {
+                            // Sub-10ms values need a decimal to distinguish e.g.
+                            // 2.5ms inference from 3.4ms training — otherwise both
+                            // round to "3" and the visual extension vanishes.
+                            format!("{:.1}", val)
+                        } else if is_time {
+                            format!("{:.0}", val)
                         } else {
-                            "not requested".to_string()
+                            format!("{:.2}", val)
+                        };
+                        if !valid {
+                            format!("~~{s}~~")
+                        } else if val > 0.0 && (val - best).abs() < 0.01 {
+                            format!("**{s}**")
+                        } else {
+                            s
                         }
-                    },
-                    |ms| fmt_val(ms, best_training, true, training_valid),
-                );
-                let loss = if forward_valid {
-                    format!("{:.2}", r.outputs.loss)
-                } else {
-                    format!("~~{:.2}~~", r.outputs.loss)
-                };
+                    };
 
-                println!(
+                    let compile = fmt_val(r.timings.compile_s, best_compile, false, forward_valid);
+                    let inference =
+                        fmt_val(r.timings.inference_ms, best_inference, true, forward_valid);
+                    let latency = r.timings.latency_ms.map_or_else(
+                        || "unavailable".to_string(),
+                        |ms| fmt_val(ms, best_latency, true, forward_valid),
+                    );
+                    let training = r.timings.training_ms.map_or_else(
+                        || {
+                            if training_unsupported(r) {
+                                "—".to_string()
+                            } else if r
+                                .extra
+                                .get("protocol")
+                                .and_then(|p| p.get("training_requested"))
+                                == Some(&serde_json::Value::Bool(true))
+                            {
+                                "failed / unavailable".to_string()
+                            } else {
+                                "not requested".to_string()
+                            }
+                        },
+                        |ms| fmt_val(ms, best_training, true, training_valid),
+                    );
+                    let loss = if forward_valid {
+                        format!("{:.2}", r.outputs.loss)
+                    } else {
+                        format!("~~{:.2}~~", r.outputs.loss)
+                    };
+
+                    writeln!(
+                    out,
                     "| {platform} | {link} | {compile} | {inference} | {latency} | {training} | {loss} |"
-                );
-            }
-            FrameworkOutcome::Error { framework, .. } => {
-                let (display, url) = framework_meta(framework);
-                let link = if url.is_empty() {
-                    display.to_string()
-                } else {
-                    format!("[{display}]({url})")
-                };
-                println!("| {platform} | {link} | ✗ | ✗ | ✗ | ✗ | |");
-            }
-            FrameworkOutcome::Skipped { framework, .. } => {
-                let (display, url) = framework_meta(framework);
-                let link = if url.is_empty() {
-                    display.to_string()
-                } else {
-                    format!("[{display}]({url})")
-                };
-                println!("| {platform} | {link} | — | — | — | — | |");
+                )
+                .unwrap();
+                }
+                FrameworkOutcome::Error { framework, .. } => {
+                    let (display, url) = framework_meta(framework);
+                    let link = if url.is_empty() {
+                        display.to_string()
+                    } else {
+                        format!("[{display}]({url})")
+                    };
+                    writeln!(out, "| {platform} | {link} | ✗ | ✗ | ✗ | ✗ | |").unwrap();
+                }
+                FrameworkOutcome::Skipped { framework, .. } => {
+                    let (display, url) = framework_meta(framework);
+                    let link = if url.is_empty() {
+                        display.to_string()
+                    } else {
+                        format!("[{display}]({url})")
+                    };
+                    writeln!(out, "| {platform} | {link} | — | — | — | — | |").unwrap();
+                }
             }
         }
     }
+    out
 }
 
 fn main() {
@@ -1917,6 +1962,46 @@ mod tests {
             memory: None,
             extra: serde_json::Map::new(),
         }
+    }
+
+    #[test]
+    fn npu_results_form_their_own_platform_group() {
+        let timed = |framework: &str, device: &str, name: &str, ms: f64| {
+            let mut r = result(vec![256], false);
+            r.framework = framework.into();
+            r.device = device.into();
+            r.gpu_name = name.into();
+            r.timings.inference_ms = ms;
+            r.timings.latency_ms = Some(ms / 10.0);
+            r.timings.training_ms = None;
+            r
+        };
+        let gpu = timed("meganeura", "Vulkan", "Radeon 780M", 20.0);
+        let mut npu = timed("npu", "npu", "AMD NPU1", 10.0);
+        npu.extra.insert("host_cpu".into(), "Ryzen 7 7840HS".into());
+        let outcomes = [
+            FrameworkOutcome::Ok(npu.clone()),
+            FrameworkOutcome::Ok(gpu.clone()),
+        ];
+        let table = super::results_table(&outcomes, &[&npu, &gpu]);
+        let rows: Vec<&str> = table.lines().skip(2).collect();
+        assert_eq!(rows.len(), 2, "{table}");
+        let windows = if cfg!(target_os = "windows") {
+            " (Windows)"
+        } else {
+            ""
+        };
+        // The run's GPU leads, and an NPU is never the GPU's best, nor beaten by it.
+        assert!(
+            rows[0].starts_with(&format!("| Radeon 780M{windows} | ")),
+            "{table}"
+        );
+        assert!(rows[0].contains("| **20** |"), "{table}");
+        assert!(
+            rows[1].starts_with(&format!("| NPU: AMD NPU1 + Ryzen 7 7840HS{windows} | ")),
+            "{table}"
+        );
+        assert!(rows[1].contains("| **10** |"), "{table}");
     }
 
     #[test]

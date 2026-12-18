@@ -159,6 +159,39 @@ fn backend_label(device: &npu::Device) -> String {
     }
 }
 
+/// The host CPU's model: it runs what the NPU does not take, so the results
+/// table names it beside the NPU. Graphics branding ("w/ Radeon 780M
+/// Graphics") is dropped; empty when the system does not say.
+fn host_cpu() -> String {
+    let output = |program: &str, args: &[&str]| {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()?;
+        String::from_utf8(out.stdout).ok()
+    };
+    let name = if cfg!(target_os = "macos") {
+        output("sysctl", &["-n", "machdep.cpu.brand_string"])
+    } else if cfg!(target_os = "windows") {
+        let key = r"HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0";
+        output("reg", &["query", key, "/v", "ProcessorNameString"]).and_then(|out| {
+            let line = out.lines().find(|l| l.contains("ProcessorNameString"))?;
+            Some(line.split_once("REG_SZ")?.1.to_string())
+        })
+    } else {
+        let info = std::fs::read_to_string("/proc/cpuinfo").ok();
+        info.and_then(|info| {
+            info.lines().find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim() == "model name").then(|| value.to_string())
+            })
+        })
+    };
+    let name = name.unwrap_or_default();
+    let name = name.split(" w/ ").next().unwrap_or_default();
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// What the NPU's products multiply and accumulate in, by backend (see
 /// npu's `docs/backends.md`).
 fn product_arithmetic(backend: &str) -> (&'static str, &'static str) {
@@ -481,6 +514,7 @@ fn emit(settings: &Settings, run: Run) -> Res<()> {
         "model": run.model,
         "device": "npu",
         "gpu_name": run.device.name,
+        "host_cpu": host_cpu(),
         "backend": run.backend,
         "npu_device": {
             "name": run.device.name,

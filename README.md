@@ -53,7 +53,10 @@ links in the results tables always point to the exact revision tested.
     computes in fp16, so the strict-f32 profile is refused. Operations the
     NPU does not take, or that npu's cost model finds faster on the host,
     run on the CPU; each result lists where every operation ran and why
-    (`INFERENA_NPU_CPU_WEIGHT=inf` puts all it can on the NPU). It
+    (`INFERENA_NPU_CPU_WEIGHT=inf` puts all it can on the NPU). Results
+    tables give its rows a platform section of their own, headed
+    `NPU: <device> + <host CPU>`, with their own best values, so an NPU is
+    never ranked against the machine's GPU. It
     refuses to run without an NPU, since its CPU path is a reference rather
     than the engine under test. On Linux it needs `/dev/accel/accel0`,
     usually through the `render` group.

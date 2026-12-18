@@ -32,7 +32,7 @@ DEFAULT_COLOR = "#888888"
 
 
 def load_summaries(results_dir):
-    """Return [(model, [{framework, inference_ms, gpu_name}, ...]), ...]
+    """Return [(model, [{framework, inference_ms, gpu_name, npu}, ...]), ...]
     sorted by model name. Keep successful inference, including partial runs.
     """
     data = []
@@ -67,6 +67,7 @@ def load_summaries(results_dir):
                 "framework": o["framework"],
                 "inference_ms": float(ms),
                 "gpu_name": o.get("gpu_name", ""),
+                "npu": o.get("device") == "npu",
             })
         if rows:
             data.append((model, rows))
@@ -76,10 +77,11 @@ def load_summaries(results_dir):
 def pick_platform(data, override):
     if override:
         return override
+    # An NPU is not the platform: its bars carry their own label.
     for _model, rows in data:
         for r in rows:
             name = r.get("gpu_name")
-            if name and name.lower() != "cpu":
+            if name and name.lower() != "cpu" and not r.get("npu"):
                 return name
     # All-CPU runs (or empty). Fall back to first gpu_name or "unknown".
     for _model, rows in data:
@@ -119,6 +121,12 @@ def render_svg(platform, data):
                 fw_order.append(r["framework"])
 
     fw_index = {fw: i for i, fw in enumerate(fw_order)}
+    # Frameworks that ran on an NPU say so, as the title names the GPU.
+    npu_frameworks = {r["framework"] for _m, rows in data for r in rows if r.get("npu")}
+
+    def legend_name(fw):
+        return f"{fw} (NPU)" if fw in npu_frameworks else fw
+
     by_model = {m: {r["framework"]: r for r in rows} for m, rows in data}
 
     # Layout — mirrors amd-inference-light.svg proportions.
@@ -209,9 +217,9 @@ def render_svg(platform, data):
             f'<rect x="{lx}" y="0" width="{LEGEND_SW}" height="{LEGEND_SW}" '
             f'rx="2" fill="{color}"/>'
         )
-        out.append(f'<text x="{lx + LEGEND_SW + 6}" y="9">{escape(fw)}</text>')
+        out.append(f'<text x="{lx + LEGEND_SW + 6}" y="9">{escape(legend_name(fw))}</text>')
         # Rough width budget: swatch + 6px + label width (~6.5 per char) + item gap.
-        lx += LEGEND_SW + 6 + int(len(fw) * 6.8) + LEGEND_GAP_X
+        lx += LEGEND_SW + 6 + int(len(legend_name(fw)) * 6.8) + LEGEND_GAP_X
     out.append("</g>")
 
     # Gridlines + y-axis labels at decades and half-decades.
@@ -264,7 +272,7 @@ def render_svg(platform, data):
             out.append(
                 f'<rect x="{x}" y="{top:.1f}" width="{BAR_W}" '
                 f'height="{h:.1f}" rx="2" fill="{color}">'
-                f"<title>{escape(fw)} — {ms:.1f} ms</title></rect>"
+                f"<title>{escape(legend_name(fw))} — {ms:.1f} ms</title></rect>"
             )
             value = f"{ms:.1f}" if ms < 10 else f"{ms:.0f}"
             out.append(
